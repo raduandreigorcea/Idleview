@@ -10,7 +10,7 @@ pub mod i18n;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 pub use i18n::Labels;
-use i18n::{Language, Precipitation};
+use i18n::{Language, Precipitation, Sky};
 use serde::{Deserialize, Serialize};
 
 // ===== Inputs =====
@@ -358,6 +358,8 @@ pub struct WeatherView {
     pub precip_icon: String,
     pub precip_label: String,
     pub precip_value: String,
+    /// One or two words for the weather now: what is falling, or else the sky.
+    pub condition: String,
     pub humidity: String,
     pub wind: String,
     pub clouds: String,
@@ -421,6 +423,12 @@ fn weather_view(weather: &Weather, units: &Units) -> WeatherView {
         Some(t) => t.format("%H:%M").to_string(),
     };
     let (icon, label, value) = precipitation(weather, units.language());
+    // Something falling names the weather ("Light Rain"); otherwise the sky does.
+    let condition = if icon == "umbrella.svg" {
+        units.language().sky(sky(weather)).to_string()
+    } else {
+        label.to_string()
+    };
 
     WeatherView {
         temperature: format!("{} {}", whole(temperature), temp_label),
@@ -429,9 +437,23 @@ fn weather_view(weather: &Weather, units: &Units) -> WeatherView {
         precip_icon: icon.to_string(),
         precip_label: label.to_string(),
         precip_value: value,
+        condition,
         humidity: format!("{}%", whole(weather.humidity)),
         wind: format!("{} {}", whole(wind), wind_label),
         clouds: format!("{}%", whole(weather.cloudcover)),
+    }
+}
+
+/// The sky from the WMO weathercode, or from the cloud cover when the code says nothing
+/// about it.
+fn sky(weather: &Weather) -> Sky {
+    match weather.weathercode {
+        0 | 1 => Sky::Clear,
+        2 => Sky::PartlyCloudy,
+        3 | 45 | 48 => Sky::Overcast,
+        _ if weather.cloudcover < 25.0 => Sky::Clear,
+        _ if weather.cloudcover < 70.0 => Sky::PartlyCloudy,
+        _ => Sky::Overcast,
     }
 }
 
@@ -778,6 +800,25 @@ mod tests {
             "christmas"
         );
         assert_eq!(photo_query(at(12, 24, 12, 0), None, false, north), "winter");
+    }
+
+    #[test]
+    fn condition_names_what_falls_or_else_the_sky() {
+        let units = Units {
+            language: "ro".into(),
+            ..Units::default()
+        };
+        let mut w = weather();
+        w.weathercode = 0;
+        assert_eq!(weather_view(&w, &units).condition, "Senin");
+        w.weathercode = 2;
+        assert_eq!(weather_view(&w, &units).condition, "Parțial noros");
+        w.weathercode = 61;
+        assert_eq!(weather_view(&w, &units).condition, "Ploaie slabă");
+        w.weathercode = 99;
+        w.cloudcover = 90.0;
+        w.rain_mm = 0.0;
+        assert_eq!(weather_view(&w, &Units::default()).condition, "Thunder");
     }
 
     #[test]

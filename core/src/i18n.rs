@@ -240,6 +240,17 @@ impl Language {
         self.pick(&EN, &RO, &DE, &FR, &ES)[index]
     }
 
+    /// The state of the sky when nothing is falling, for the weather sentence.
+    pub fn sky(self, sky: Sky) -> &'static str {
+        let index = sky as usize;
+        const EN: [&str; 3] = ["Clear", "Partly cloudy", "Overcast"];
+        const RO: [&str; 3] = ["Senin", "Parțial noros", "Înnorat"];
+        const DE: [&str; 3] = ["Klar", "Teilweise bewölkt", "Bedeckt"];
+        const FR: [&str; 3] = ["Dégagé", "Partiellement nuageux", "Couvert"];
+        const ES: [&str; 3] = ["Despejado", "Parcialmente nublado", "Nublado"];
+        self.pick(&EN, &RO, &DE, &FR, &ES)[index]
+    }
+
     /// The fixed words around the figures.
     pub fn labels(self) -> Labels {
         let [current_weather, sunrise, sunset, humidity, wind, clouds, precipitation, locating, photo_by, on] =
@@ -380,6 +391,14 @@ impl Language {
             Language::Es => es,
         }
     }
+}
+
+/// The sky's words, in the order of the tables in `Language::sky`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sky {
+    Clear,
+    PartlyCloudy,
+    Overcast,
 }
 
 /// The precipitation tile's words, in the order of the tables in `Language::precip`.

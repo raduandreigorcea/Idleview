@@ -64,8 +64,18 @@ pub fn start(app: AppHandle, photo_channel: PhotoChannel) -> Dashboard {
     let wake = Arc::new(Notify::new());
     let latest = Arc::new(Mutex::new(None));
     let next_photo = Arc::new(AtomicBool::new(false));
-    tauri::async_runtime::spawn(run(app, photo_channel, wake.clone(), latest.clone(), next_photo.clone()));
-    Dashboard { wake, latest, next_photo }
+    tauri::async_runtime::spawn(run(
+        app,
+        photo_channel,
+        wake.clone(),
+        latest.clone(),
+        next_photo.clone(),
+    ));
+    Dashboard {
+        wake,
+        latest,
+        next_photo,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +97,11 @@ impl Location {
         Some(Self {
             latitude,
             longitude,
-            label: if name.is_empty() { coordinates(latitude, longitude) } else { name.to_string() },
+            label: if name.is_empty() {
+                coordinates(latitude, longitude)
+            } else {
+                name.to_string()
+            },
             country: settings.location.country.clone(),
             manual: true,
         })
@@ -95,7 +109,8 @@ impl Location {
 
     /// Far enough from `other` that its weather no longer applies (about a kilometre).
     fn moved_from(&self, other: &Location) -> bool {
-        (self.latitude - other.latitude).abs() > 0.01 || (self.longitude - other.longitude).abs() > 0.01
+        (self.latitude - other.latitude).abs() > 0.01
+            || (self.longitude - other.longitude).abs() > 0.01
     }
 }
 
@@ -134,7 +149,11 @@ struct Shown {
 
 impl Shown {
     fn get(&self, local: bool) -> Option<&CachedPhoto> {
-        if local { self.local.as_ref() } else { self.unsplash.as_ref() }
+        if local {
+            self.local.as_ref()
+        } else {
+            self.unsplash.as_ref()
+        }
     }
 }
 
@@ -206,7 +225,11 @@ impl State {
         }
 
         // Back to automatic: forget the chosen place and look ourselves up now.
-        if self.location.as_ref().is_some_and(|location| location.manual) {
+        if self
+            .location
+            .as_ref()
+            .is_some_and(|location| location.manual)
+        {
             self.location = None;
             self.location_due = Instant::now();
         }
@@ -224,14 +247,21 @@ impl State {
                 self.location_failures += 1;
                 let wait = backoff(self.location_failures);
                 self.location_due = Instant::now() + wait;
-                eprintln!("Location unavailable, retrying in {} min: {}", wait.as_secs() / 60, e);
+                eprintln!(
+                    "Location unavailable, retrying in {} min: {}",
+                    wait.as_secs() / 60,
+                    e
+                );
             }
         }
     }
 
     /// A new place drops the old place's weather and fetches its own straight away.
     fn set_location(&mut self, location: Location) {
-        let moved = self.location.as_ref().is_none_or(|old| location.moved_from(old));
+        let moved = self
+            .location
+            .as_ref()
+            .is_none_or(|old| location.moved_from(old));
         if moved {
             self.weather = None;
             self.precip = None;
@@ -242,7 +272,9 @@ impl State {
     }
 
     async fn update_weather(&mut self) {
-        let Some(location) = &self.location else { return };
+        let Some(location) = &self.location else {
+            return;
+        };
         if Instant::now() < self.weather_due {
             return;
         }
@@ -253,14 +285,23 @@ impl State {
                 self.precip = Some(precip);
                 self.weather = Some(weather);
                 self.weather_failures = 0;
-                self.weather_due = Instant::now() + if changing { WEATHER_WHILE_CHANGING } else { WEATHER_EVERY };
+                self.weather_due = Instant::now()
+                    + if changing {
+                        WEATHER_WHILE_CHANGING
+                    } else {
+                        WEATHER_EVERY
+                    };
             }
             Err(e) => {
                 // The last weather stays on screen while the service is down.
                 self.weather_failures += 1;
                 let wait = backoff(self.weather_failures);
                 self.weather_due = Instant::now() + wait;
-                eprintln!("Weather unavailable, retrying in {} min: {}", wait.as_secs() / 60, e);
+                eprintln!(
+                    "Weather unavailable, retrying in {} min: {}",
+                    wait.as_secs() / 60,
+                    e
+                );
             }
         }
     }
@@ -268,7 +309,9 @@ impl State {
     fn region(&self) -> Region {
         Region::new(
             self.location.as_ref().map(|location| location.latitude),
-            self.location.as_ref().and_then(|location| location.country.as_deref()),
+            self.location
+                .as_ref()
+                .and_then(|location| location.country.as_deref()),
         )
     }
 
@@ -312,11 +355,19 @@ impl State {
         if local {
             // The user's own photos only. Unsplash is never contacted in this mode, and
             // an empty library leaves the screen dark rather than falling back to it.
-            let current_id = self.shown.local.as_ref().and_then(|cached| cached.local_id.clone());
+            let current_id = self
+                .shown
+                .local
+                .as_ref()
+                .and_then(|cached| cached.local_id.clone());
             self.shown.local = library::pick(current_id.as_deref()).and_then(|id| {
                 let path = library::photo_path(&id)?;
                 Some(CachedPhoto {
-                    photo: Photo { url: asset_url(&path), author: String::new(), author_url: String::new() },
+                    photo: Photo {
+                        url: asset_url(&path),
+                        author: String::new(),
+                        author_url: String::new(),
+                    },
                     query: String::new(),
                     fetched_at: Utc::now().timestamp(),
                     local_id: Some(id),
@@ -406,9 +457,15 @@ fn publish(app: &AppHandle, latest: &Mutex<Option<View>>, state: &State, setting
         local_now(),
         &settings.units,
         &settings.display,
-        state.location.as_ref().map(|location| location.label.as_str()),
+        state
+            .location
+            .as_ref()
+            .map(|location| location.label.as_str()),
         state.weather.as_ref(),
-        state.shown.get(settings.photos.local()).map(|cached| &cached.photo),
+        state
+            .shown
+            .get(settings.photos.local())
+            .map(|cached| &cached.photo),
     );
 
     let Ok(mut last) = latest.lock() else { return };
@@ -457,7 +514,10 @@ async fn fetch_location(client: &reqwest::Client) -> Result<Location, String> {
 fn parse_geojs(body: &serde_json::Value) -> Result<Location, String> {
     let number = |key: &str| {
         let value = body.get(key)?;
-        value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|v: &f64| v.is_finite())
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|v: &f64| v.is_finite())
     };
     let text = |key: &str| {
         body.get(key)
@@ -553,9 +613,15 @@ fn parse_shown(content: &str) -> Shown {
     // Older builds kept a single photo; file it under its source.
     if let Ok(single) = serde_json::from_str::<CachedPhoto>(content) {
         return if single.local_id.is_some() {
-            Shown { local: Some(single), ..Shown::default() }
+            Shown {
+                local: Some(single),
+                ..Shown::default()
+            }
         } else {
-            Shown { unsplash: Some(single), ..Shown::default() }
+            Shown {
+                unsplash: Some(single),
+                ..Shown::default()
+            }
         };
     }
     serde_json::from_str(content).unwrap_or_default()
@@ -588,7 +654,10 @@ mod tests {
         assert!(shown.local.is_none());
 
         let shown = parse_shown(LOCAL);
-        assert_eq!(shown.local.unwrap().local_id.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(
+            shown.local.unwrap().local_id.as_deref(),
+            Some("0123456789abcdef")
+        );
         assert!(shown.unsplash.is_none());
     }
 
@@ -614,7 +683,10 @@ mod tests {
         assert_eq!(found.country.as_deref(), Some("RO"));
         assert!(!found.manual);
 
-        let found = parse_geojs(&serde_json::json!({ "latitude": -33.87, "longitude": 151.21, "city": "" })).unwrap();
+        let found = parse_geojs(
+            &serde_json::json!({ "latitude": -33.87, "longitude": 151.21, "city": "" }),
+        )
+        .unwrap();
         assert_eq!(found.label, "-33.87°, 151.21°");
         assert_eq!(found.country, None);
 
@@ -636,14 +708,20 @@ mod tests {
         assert!(chosen.manual);
 
         settings.location.name = "Cluj-Napoca".into();
-        assert_eq!(Location::from_settings(&settings).unwrap().label, "Cluj-Napoca");
+        assert_eq!(
+            Location::from_settings(&settings).unwrap().label,
+            "Cluj-Napoca"
+        );
     }
 
     #[test]
     fn moving_more_than_a_kilometre_counts_as_moving() {
-        let here = parse_geojs(&serde_json::json!({ "latitude": 44.43, "longitude": 26.10 })).unwrap();
-        let nearby = parse_geojs(&serde_json::json!({ "latitude": 44.435, "longitude": 26.105 })).unwrap();
-        let elsewhere = parse_geojs(&serde_json::json!({ "latitude": 46.77, "longitude": 23.6 })).unwrap();
+        let here =
+            parse_geojs(&serde_json::json!({ "latitude": 44.43, "longitude": 26.10 })).unwrap();
+        let nearby =
+            parse_geojs(&serde_json::json!({ "latitude": 44.435, "longitude": 26.105 })).unwrap();
+        let elsewhere =
+            parse_geojs(&serde_json::json!({ "latitude": 46.77, "longitude": 23.6 })).unwrap();
         assert!(!nearby.moved_from(&here));
         assert!(elsewhere.moved_from(&here));
     }

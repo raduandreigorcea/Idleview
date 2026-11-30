@@ -68,21 +68,68 @@ impl Language {
 
     /// Monday first, as chrono's `num_days_from_monday`.
     pub fn weekday(self, index: usize) -> &'static str {
-        const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-        const RO: [&str; 7] = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"];
-        const DE: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-        const FR: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
-        const ES: [&str; 7] = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+        const EN: [&str; 7] = [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ];
+        const RO: [&str; 7] = [
+            "Luni",
+            "Marți",
+            "Miercuri",
+            "Joi",
+            "Vineri",
+            "Sâmbătă",
+            "Duminică",
+        ];
+        const DE: [&str; 7] = [
+            "Montag",
+            "Dienstag",
+            "Mittwoch",
+            "Donnerstag",
+            "Freitag",
+            "Samstag",
+            "Sonntag",
+        ];
+        const FR: [&str; 7] = [
+            "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche",
+        ];
+        const ES: [&str; 7] = [
+            "Lunes",
+            "Martes",
+            "Miércoles",
+            "Jueves",
+            "Viernes",
+            "Sábado",
+            "Domingo",
+        ];
         self.pick(&EN, &RO, &DE, &FR, &ES)[index]
     }
 
     /// Abbreviated month, January = 0, as each language abbreviates it in a date.
     pub fn month(self, index: usize) -> &'static str {
-        const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        const RO: [&str; 12] = ["ian.", "feb.", "mar.", "apr.", "mai", "iun.", "iul.", "aug.", "sept.", "oct.", "nov.", "dec."];
-        const DE: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
-        const FR: [&str; 12] = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
-        const ES: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];
+        const EN: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        const RO: [&str; 12] = [
+            "ian.", "feb.", "mar.", "apr.", "mai", "iun.", "iul.", "aug.", "sept.", "oct.", "nov.",
+            "dec.",
+        ];
+        const DE: [&str; 12] = [
+            "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.",
+            "Dez.",
+        ];
+        const FR: [&str; 12] = [
+            "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.",
+            "nov.", "déc.",
+        ];
+        const ES: [&str; 12] = [
+            "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+        ];
         self.pick(&EN, &RO, &DE, &FR, &ES)[index]
     }
 
@@ -106,28 +153,89 @@ impl Language {
     pub fn precip(self, word: Precipitation) -> &'static str {
         let index = word as usize;
         const EN: [&str; 15] = [
-            "Thunder", "Heavy Shower", "Shower", "Snow Shower", "Sleet", "Heavy Rain", "Rain",
-            "Light Rain", "Drizzle", "Heavy Snow", "Snow", "Fog", "Precip", "Active", "Clear",
+            "Thunder",
+            "Heavy Shower",
+            "Shower",
+            "Snow Shower",
+            "Sleet",
+            "Heavy Rain",
+            "Rain",
+            "Light Rain",
+            "Drizzle",
+            "Heavy Snow",
+            "Snow",
+            "Fog",
+            "Precip",
+            "Active",
+            "Clear",
         ];
         const RO: [&str; 15] = [
-            "Furtună", "Aversă puternică", "Aversă", "Aversă de ninsoare", "Lapoviță",
-            "Ploaie torențială", "Ploaie", "Ploaie slabă", "Burniță", "Ninsoare abundentă",
-            "Ninsoare", "Ceață", "Precipitații", "Prezentă", "Fără",
+            "Furtună",
+            "Aversă puternică",
+            "Aversă",
+            "Aversă de ninsoare",
+            "Lapoviță",
+            "Ploaie torențială",
+            "Ploaie",
+            "Ploaie slabă",
+            "Burniță",
+            "Ninsoare abundentă",
+            "Ninsoare",
+            "Ceață",
+            "Precipitații",
+            "Prezentă",
+            "Fără",
         ];
         const DE: [&str; 15] = [
-            "Gewitter", "Starker Schauer", "Schauer", "Schneeschauer", "Schneeregen", "Starkregen",
-            "Regen", "Leichter Regen", "Nieselregen", "Starker Schneefall", "Schnee", "Nebel",
-            "Niederschlag", "Vorhanden", "Keiner",
+            "Gewitter",
+            "Starker Schauer",
+            "Schauer",
+            "Schneeschauer",
+            "Schneeregen",
+            "Starkregen",
+            "Regen",
+            "Leichter Regen",
+            "Nieselregen",
+            "Starker Schneefall",
+            "Schnee",
+            "Nebel",
+            "Niederschlag",
+            "Vorhanden",
+            "Keiner",
         ];
         const FR: [&str; 15] = [
-            "Orage", "Forte averse", "Averse", "Averse de neige", "Neige fondue", "Forte pluie",
-            "Pluie", "Pluie faible", "Bruine", "Forte neige", "Neige", "Brouillard", "Précip.",
-            "Présent", "Aucune",
+            "Orage",
+            "Forte averse",
+            "Averse",
+            "Averse de neige",
+            "Neige fondue",
+            "Forte pluie",
+            "Pluie",
+            "Pluie faible",
+            "Bruine",
+            "Forte neige",
+            "Neige",
+            "Brouillard",
+            "Précip.",
+            "Présent",
+            "Aucune",
         ];
         const ES: [&str; 15] = [
-            "Tormenta", "Chubasco fuerte", "Chubasco", "Chubasco de nieve", "Aguanieve",
-            "Lluvia fuerte", "Lluvia", "Lluvia ligera", "Llovizna", "Nevada fuerte", "Nieve",
-            "Niebla", "Precip.", "Presente", "Ninguna",
+            "Tormenta",
+            "Chubasco fuerte",
+            "Chubasco",
+            "Chubasco de nieve",
+            "Aguanieve",
+            "Lluvia fuerte",
+            "Lluvia",
+            "Lluvia ligera",
+            "Llovizna",
+            "Nevada fuerte",
+            "Nieve",
+            "Niebla",
+            "Precip.",
+            "Presente",
+            "Ninguna",
         ];
         self.pick(&EN, &RO, &DE, &FR, &ES)[index]
     }
@@ -136,11 +244,61 @@ impl Language {
     pub fn labels(self) -> Labels {
         let [current_weather, sunrise, sunset, humidity, wind, clouds, locating, photo_by, on] =
             self.pick(
-                &["Current Weather", "Sunrise", "Sunset", "Humidity", "Wind", "Clouds", "Locating…", "Photo by", "on"],
-                &["Vremea acum", "Răsărit", "Apus", "Umiditate", "Vânt", "Nori", "Se localizează…", "Fotografie de", "pe"],
-                &["Aktuelles Wetter", "Sonnenaufgang", "Sonnenuntergang", "Luftfeuchte", "Wind", "Wolken", "Standort wird ermittelt…", "Foto von", "auf"],
-                &["Météo actuelle", "Lever", "Coucher", "Humidité", "Vent", "Nuages", "Localisation…", "Photo de", "sur"],
-                &["Tiempo actual", "Amanecer", "Atardecer", "Humedad", "Viento", "Nubes", "Localizando…", "Foto de", "en"],
+                &[
+                    "Current Weather",
+                    "Sunrise",
+                    "Sunset",
+                    "Humidity",
+                    "Wind",
+                    "Clouds",
+                    "Locating…",
+                    "Photo by",
+                    "on",
+                ],
+                &[
+                    "Vremea acum",
+                    "Răsărit",
+                    "Apus",
+                    "Umiditate",
+                    "Vânt",
+                    "Nori",
+                    "Se localizează…",
+                    "Fotografie de",
+                    "pe",
+                ],
+                &[
+                    "Aktuelles Wetter",
+                    "Sonnenaufgang",
+                    "Sonnenuntergang",
+                    "Luftfeuchte",
+                    "Wind",
+                    "Wolken",
+                    "Standort wird ermittelt…",
+                    "Foto von",
+                    "auf",
+                ],
+                &[
+                    "Météo actuelle",
+                    "Lever",
+                    "Coucher",
+                    "Humidité",
+                    "Vent",
+                    "Nuages",
+                    "Localisation…",
+                    "Photo de",
+                    "sur",
+                ],
+                &[
+                    "Tiempo actual",
+                    "Amanecer",
+                    "Atardecer",
+                    "Humedad",
+                    "Viento",
+                    "Nubes",
+                    "Localizando…",
+                    "Foto de",
+                    "en",
+                ],
             )
             .map(str::to_string);
         let [pairing_title, pairing_or_type, pairing_hint, pairing_unavailable, pairing_port_hint] = self
@@ -200,7 +358,14 @@ impl Language {
         }
     }
 
-    fn pick<T: ?Sized>(self, en: &'static T, ro: &'static T, de: &'static T, fr: &'static T, es: &'static T) -> &'static T {
+    fn pick<T: ?Sized>(
+        self,
+        en: &'static T,
+        ro: &'static T,
+        de: &'static T,
+        fr: &'static T,
+        es: &'static T,
+    ) -> &'static T {
         match self {
             Language::En => en,
             Language::Ro => ro,
@@ -260,7 +425,10 @@ mod tests {
 
     #[test]
     fn the_browser_language_is_matched_on_its_primary_tag_by_weight() {
-        assert_eq!(Language::from_accept_language("ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7"), "ro");
+        assert_eq!(
+            Language::from_accept_language("ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7"),
+            "ro"
+        );
         assert_eq!(Language::from_accept_language("ja,de;q=0.5,en;q=0.4"), "de");
         assert_eq!(Language::from_accept_language("en;q=0.2,fr;q=0.9"), "fr");
         assert_eq!(Language::from_accept_language("ES"), "es");

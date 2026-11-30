@@ -26,10 +26,14 @@ jobs:
         with:
           # The photo Worker runs idleview-core as WebAssembly; its tests build it.
           targets: wasm32-unknown-unknown
-          components: clippy
+          components: clippy, rustfmt
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: core
+      - name: Rust formatting
+        run: |
+          cargo fmt --manifest-path core/Cargo.toml --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - name: Core logic (Rust)
         run: cargo test --manifest-path core/Cargo.toml
       - name: Core lints

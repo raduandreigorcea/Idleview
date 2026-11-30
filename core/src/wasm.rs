@@ -60,7 +60,12 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 pub unsafe extern "C" fn photo_query(ptr: *mut u8, len: usize) -> u64 {
     respond(ptr, len, |request| {
         let region = Region::new(request.latitude, request.country.as_deref());
-        serde_json::to_string(&crate::photo_query(request.now, request.weather.as_ref(), true, region))
+        serde_json::to_string(&crate::photo_query(
+            request.now,
+            request.weather.as_ref(),
+            true,
+            region,
+        ))
     })
 }
 

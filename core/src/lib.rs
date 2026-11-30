@@ -9,8 +9,8 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
 pub mod i18n;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
-use i18n::{Language, Precipitation};
 pub use i18n::Labels;
+use i18n::{Language, Precipitation};
 use serde::{Deserialize, Serialize};
 
 // ===== Inputs =====
@@ -65,12 +65,20 @@ impl Default for Units {
 
 fn clamp_choice(value: &mut String, allowed: &[&str], fallback: &str) {
     let lowered = value.trim().to_lowercase();
-    *value = if allowed.contains(&lowered.as_str()) { lowered } else { fallback.to_string() };
+    *value = if allowed.contains(&lowered.as_str()) {
+        lowered
+    } else {
+        fallback.to_string()
+    };
 }
 
 impl Units {
     pub fn validate(&mut self) {
-        clamp_choice(&mut self.temperature_unit, &["celsius", "fahrenheit"], "celsius");
+        clamp_choice(
+            &mut self.temperature_unit,
+            &["celsius", "fahrenheit"],
+            "celsius",
+        );
         clamp_choice(&mut self.time_format, &["24h", "12h"], "24h");
         clamp_choice(&mut self.date_format, &["dmy", "mdy", "ymd"], "dmy");
         clamp_choice(&mut self.wind_speed_unit, &["kmh", "mph", "ms"], "kmh");
@@ -136,8 +144,9 @@ impl Region {
     pub fn new(latitude: Option<f64>, country: Option<&str>) -> Self {
         Self {
             southern: latitude.is_some_and(|latitude| latitude < 0.0),
-            orthodox: country
-                .is_some_and(|country| ORTHODOX_EASTER.contains(&country.trim().to_ascii_uppercase().as_str())),
+            orthodox: country.is_some_and(|country| {
+                ORTHODOX_EASTER.contains(&country.trim().to_ascii_uppercase().as_str())
+            }),
         }
     }
 }
@@ -190,14 +199,19 @@ pub fn orthodox_easter(year: i32) -> NaiveDate {
     let e = (2 * a + 4 * b - d + 34) % 7;
     let month = (d + e + 114) / 31;
     let day = (d + e + 114) % 31 + 1;
-    let julian = NaiveDate::from_ymd_opt(year, month as u32, day as u32).expect("Easter is a real date");
+    let julian =
+        NaiveDate::from_ymd_opt(year, month as u32, day as u32).expect("Easter is a real date");
     // The gap grows by a day each century not divisible by 400: 13 days for 1900-2099.
     let offset = year / 100 - year / 400 - 2;
     julian + Duration::days(offset as i64)
 }
 
 pub fn holiday(date: NaiveDate, orthodox: bool) -> Option<&'static str> {
-    let easter = if orthodox { orthodox_easter(date.year()) } else { western_easter(date.year()) };
+    let easter = if orthodox {
+        orthodox_easter(date.year())
+    } else {
+        western_easter(date.year())
+    };
     // Good Friday to Easter Monday.
     if date >= easter - Duration::days(2) && date <= easter + Duration::days(1) {
         return Some("easter");
@@ -270,7 +284,9 @@ pub fn precip(weather: &Weather) -> Precip {
     let code = weather.weathercode;
     if weather.snowfall_cm > 0.5 || matches!(code, 71..=77 | 85 | 86) {
         Precip::Snow
-    } else if weather.rain_mm + weather.showers_mm > 0.5 || matches!(code, 51..=67 | 80..=82 | 95..=99) {
+    } else if weather.rain_mm + weather.showers_mm > 0.5
+        || matches!(code, 51..=67 | 80..=82 | 95..=99)
+    {
         Precip::Rain
     } else {
         Precip::None
@@ -279,7 +295,12 @@ pub fn precip(weather: &Weather) -> Precip {
 
 /// The Unsplash search for right now. Night, dawn and dusk lead the query because they
 /// are the most recognisable; during the day the season leads and weather qualifies it.
-pub fn photo_query(now: NaiveDateTime, weather: Option<&Weather>, festive: bool, region: Region) -> String {
+pub fn photo_query(
+    now: NaiveDateTime,
+    weather: Option<&Weather>,
+    festive: bool,
+    region: Region,
+) -> String {
     if festive {
         if let Some(name) = holiday(now.date(), region.orthodox) {
             return name.to_string();
@@ -287,7 +308,11 @@ pub fn photo_query(now: NaiveDateTime, weather: Option<&Weather>, festive: bool,
     }
 
     let season = season(now.month(), region.southern);
-    let tod = time_of_day(now, weather.and_then(|w| w.sunrise), weather.and_then(|w| w.sunset));
+    let tod = time_of_day(
+        now,
+        weather.and_then(|w| w.sunrise),
+        weather.and_then(|w| w.sunset),
+    );
     let precip = weather.map(precip).unwrap_or(Precip::None);
     let cloudy = weather.is_some_and(|w| w.cloudcover > 70.0) && season != "winter";
 
@@ -347,7 +372,10 @@ pub fn view(
     photo: Option<&Photo>,
 ) -> View {
     let (time, period) = if units.is_12h() {
-        (now.format("%-I:%M").to_string(), Some(now.format("%p").to_string()))
+        (
+            now.format("%-I:%M").to_string(),
+            Some(now.format("%p").to_string()),
+        )
     } else {
         (now.format("%H:%M").to_string(), None)
     };
@@ -364,7 +392,9 @@ pub fn view(
     View {
         time,
         period,
-        weekday: language.weekday(now.weekday().num_days_from_monday() as usize).to_string(),
+        weekday: language
+            .weekday(now.weekday().num_days_from_monday() as usize)
+            .to_string(),
         date,
         location: location.map(str::to_string),
         weather: weather.map(|w| weather_view(w, units)),
@@ -416,7 +446,11 @@ fn precipitation(weather: &Weather, language: Language) -> (&'static str, &'stat
 
     let liquid = weather.rain_mm + weather.showers_mm;
     let below = |unit: &str| format!("< {} {unit}", language.decimal(0.1));
-    let rain = if liquid > 0.0 { format!("{} mm", language.decimal(liquid)) } else { below("mm") };
+    let rain = if liquid > 0.0 {
+        format!("{} mm", language.decimal(liquid))
+    } else {
+        below("mm")
+    };
     let snow = if weather.snowfall_cm > 0.0 {
         format!("{} cm", language.decimal(weather.snowfall_cm))
     } else {
@@ -435,11 +469,19 @@ fn precipitation(weather: &Weather, language: Language) -> (&'static str, &'stat
         51 | 53 | 55 => ("droplet.svg", P::Drizzle, rain),
         75 => ("snowflake.svg", P::HeavySnow, snow),
         71 | 73 | 77 => ("snowflake.svg", P::Snow, snow),
-        45 | 48 => ("cloud-fog.svg", P::Fog, language.precip(P::Active).to_string()),
+        45 | 48 => (
+            "cloud-fog.svg",
+            P::Fog,
+            language.precip(P::Active).to_string(),
+        ),
         // Unknown code: trust the measurements if there are any, else call it clear.
         _ if weather.snowfall_cm > 0.0 => ("snowflake.svg", P::Snow, snow),
         _ if liquid > 0.0 => ("droplets.svg", P::Rain, rain),
-        _ => ("umbrella.svg", P::Precip, language.precip(P::Clear).to_string()),
+        _ => (
+            "umbrella.svg",
+            P::Precip,
+            language.precip(P::Clear).to_string(),
+        ),
     };
     (icon, language.precip(word), value)
 }
@@ -475,7 +517,10 @@ mod tests {
     fn renders_the_screenshot() {
         let view = view(
             at(4, 26, 10, 42),
-            &Units { date_format: "mdy".into(), ..Units::default() },
+            &Units {
+                date_format: "mdy".into(),
+                ..Units::default()
+            },
             &Visibility::default(),
             Some("Bucharest"),
             Some(&weather()),
@@ -490,7 +535,10 @@ mod tests {
         assert_eq!(w.temperature, "18 °C");
         assert_eq!(w.sunrise, "06:13");
         assert_eq!(w.sunset, "20:12");
-        assert_eq!((w.precip_label.as_str(), w.precip_value.as_str()), ("Precip", "Clear"));
+        assert_eq!(
+            (w.precip_label.as_str(), w.precip_value.as_str()),
+            ("Precip", "Clear")
+        );
         assert_eq!(w.humidity, "50%");
         assert_eq!(w.wind, "12 km/h");
         assert_eq!(w.clouds, "0%");
@@ -504,7 +552,14 @@ mod tests {
             wind_speed_unit: "mph".into(),
             ..Units::default()
         };
-        let view = view(at(4, 26, 15, 5), &units, &Visibility::default(), None, Some(&weather()), None);
+        let view = view(
+            at(4, 26, 15, 5),
+            &units,
+            &Visibility::default(),
+            None,
+            Some(&weather()),
+            None,
+        );
         assert_eq!(view.time, "3:05");
         assert_eq!(view.period.as_deref(), Some("PM"));
         assert_eq!(view.date, "26 Apr 2026");
@@ -518,7 +573,11 @@ mod tests {
 
     #[test]
     fn unknown_units_snap_to_defaults() {
-        let mut units = Units { temperature_unit: "Kelvin".into(), time_format: "12H".into(), ..Units::default() };
+        let mut units = Units {
+            temperature_unit: "Kelvin".into(),
+            time_format: "12H".into(),
+            ..Units::default()
+        };
         units.validate();
         assert_eq!(units.temperature_unit, "celsius");
         assert_eq!(units.time_format, "12h");
@@ -552,8 +611,16 @@ mod tests {
             (2028, (4, 16), (4, 16)),
             (2030, (4, 21), (4, 28)),
         ] {
-            assert_eq!(western_easter(year), date(year, western.0, western.1), "Western {year}");
-            assert_eq!(orthodox_easter(year), date(year, orthodox.0, orthodox.1), "Orthodox {year}");
+            assert_eq!(
+                western_easter(year),
+                date(year, western.0, western.1),
+                "Western {year}"
+            );
+            assert_eq!(
+                orthodox_easter(year),
+                date(year, orthodox.0, orthodox.1),
+                "Orthodox {year}"
+            );
         }
     }
 
@@ -572,8 +639,20 @@ mod tests {
 
     #[test]
     fn the_region_comes_from_latitude_and_country() {
-        assert_eq!(Region::new(Some(44.4), Some("RO")), Region { southern: false, orthodox: true });
-        assert_eq!(Region::new(Some(-33.9), Some("au")), Region { southern: true, orthodox: false });
+        assert_eq!(
+            Region::new(Some(44.4), Some("RO")),
+            Region {
+                southern: false,
+                orthodox: true
+            }
+        );
+        assert_eq!(
+            Region::new(Some(-33.9), Some("au")),
+            Region {
+                southern: true,
+                orthodox: false
+            }
+        );
         assert_eq!(Region::new(None, None), Region::default());
     }
 
@@ -585,30 +664,58 @@ mod tests {
         assert_eq!(season(7, true), "winter");
         assert_eq!(season(10, true), "spring");
 
-        let sydney = Region { southern: true, orthodox: false };
+        let sydney = Region {
+            southern: true,
+            orthodox: false,
+        };
         assert_eq!(photo_query(at(1, 15, 12, 0), None, true, sydney), "summer");
         // Christmas is Christmas in either hemisphere.
-        assert_eq!(photo_query(at(12, 24, 12, 0), None, true, sydney), "christmas");
+        assert_eq!(
+            photo_query(at(12, 24, 12, 0), None, true, sydney),
+            "christmas"
+        );
     }
 
     #[test]
     fn the_screen_speaks_its_language() {
-        let units = Units { language: "ro".into(), ..Units::default() };
+        let units = Units {
+            language: "ro".into(),
+            ..Units::default()
+        };
         let mut w = weather();
         w.weathercode = 61;
         w.rain_mm = 1.25;
-        let shown = view(at(4, 26, 10, 42), &units, &Visibility::default(), None, Some(&w), None);
+        let shown = view(
+            at(4, 26, 10, 42),
+            &units,
+            &Visibility::default(),
+            None,
+            Some(&w),
+            None,
+        );
         assert_eq!(shown.weekday, "Duminică");
         assert_eq!(shown.date, "26 apr. 2026");
         assert_eq!(shown.labels.sunrise, "Răsărit");
         let w = shown.weather.unwrap();
-        assert_eq!((w.precip_label.as_str(), w.precip_value.as_str()), ("Ploaie slabă", "1,2 mm"));
+        assert_eq!(
+            (w.precip_label.as_str(), w.precip_value.as_str()),
+            ("Ploaie slabă", "1,2 mm")
+        );
 
-        let units = Units { language: "de".into(), ..Units::default() };
+        let units = Units {
+            language: "de".into(),
+            ..Units::default()
+        };
         let shown = view_at(at(3, 2, 9, 0), &units);
-        assert_eq!((shown.weekday.as_str(), shown.date.as_str()), ("Montag", "02. März 2026"));
+        assert_eq!(
+            (shown.weekday.as_str(), shown.date.as_str()),
+            ("Montag", "02. März 2026")
+        );
 
-        let units = Units { language: "xx".into(), ..Units::default() };
+        let units = Units {
+            language: "xx".into(),
+            ..Units::default()
+        };
         let mut checked = units.clone();
         checked.validate();
         assert_eq!(checked.language, "en");
@@ -637,21 +744,39 @@ mod tests {
     fn photo_queries() {
         let north = Region::default();
         let mut w = weather();
-        assert_eq!(photo_query(at(4, 26, 12, 0), Some(&w), true, north), "spring");
-        assert_eq!(photo_query(at(4, 26, 23, 0), Some(&w), true, north), "spring night");
+        assert_eq!(
+            photo_query(at(4, 26, 12, 0), Some(&w), true, north),
+            "spring"
+        );
+        assert_eq!(
+            photo_query(at(4, 26, 23, 0), Some(&w), true, north),
+            "spring night"
+        );
 
         w.weathercode = 61; // just started raining, nothing measured yet
-        assert_eq!(photo_query(at(4, 26, 12, 0), Some(&w), true, north), "spring rain");
-        assert_eq!(photo_query(at(4, 26, 23, 0), Some(&w), true, north), "spring rainy night");
+        assert_eq!(
+            photo_query(at(4, 26, 12, 0), Some(&w), true, north),
+            "spring rain"
+        );
+        assert_eq!(
+            photo_query(at(4, 26, 23, 0), Some(&w), true, north),
+            "spring rainy night"
+        );
 
         w.weathercode = 0;
         w.cloudcover = 90.0;
-        assert_eq!(photo_query(at(4, 26, 12, 0), Some(&w), true, north), "spring cloudy");
+        assert_eq!(
+            photo_query(at(4, 26, 12, 0), Some(&w), true, north),
+            "spring cloudy"
+        );
 
         // No weather yet still gives a sensible search.
         assert_eq!(photo_query(at(7, 1, 12, 0), None, true, north), "summer");
 
-        assert_eq!(photo_query(at(12, 24, 12, 0), None, true, north), "christmas");
+        assert_eq!(
+            photo_query(at(12, 24, 12, 0), None, true, north),
+            "christmas"
+        );
         assert_eq!(photo_query(at(12, 24, 12, 0), None, false, north), "winter");
     }
 
@@ -660,12 +785,18 @@ mod tests {
         let mut w = weather();
         w.weathercode = 95;
         w.rain_mm = 3.0;
-        assert_eq!(precipitation(&w, Language::En), ("droplets.svg", "Thunder", "3.0 mm".to_string()));
+        assert_eq!(
+            precipitation(&w, Language::En),
+            ("droplets.svg", "Thunder", "3.0 mm".to_string())
+        );
 
         let mut w = weather();
         w.weathercode = 75;
         w.snowfall_cm = 5.0;
-        assert_eq!(precipitation(&w, Language::En), ("snowflake.svg", "Heavy Snow", "5.0 cm".to_string()));
+        assert_eq!(
+            precipitation(&w, Language::En),
+            ("snowflake.svg", "Heavy Snow", "5.0 cm".to_string())
+        );
 
         let mut w = weather();
         w.weathercode = 45;
@@ -675,14 +806,24 @@ mod tests {
         let mut w = weather();
         w.weathercode = 3;
         w.snowfall_cm = 2.0;
-        assert_eq!(precipitation(&w, Language::En), ("snowflake.svg", "Snow", "2.0 cm".to_string()));
+        assert_eq!(
+            precipitation(&w, Language::En),
+            ("snowflake.svg", "Snow", "2.0 cm".to_string())
+        );
     }
 
     #[test]
     fn slightly_below_zero_is_not_negative_zero() {
         let mut w = weather();
         w.temperature_c = -0.4;
-        let view = view(at(1, 10, 12, 0), &Units::default(), &Visibility::default(), None, Some(&w), None);
+        let view = view(
+            at(1, 10, 12, 0),
+            &Units::default(),
+            &Visibility::default(),
+            None,
+            Some(&w),
+            None,
+        );
         assert_eq!(view.weather.unwrap().temperature, "0 °C");
     }
 
@@ -709,9 +850,18 @@ mod tests {
 
         let regions = [
             Region::default(),
-            Region { southern: true, orthodox: false },
-            Region { southern: false, orthodox: true },
-            Region { southern: true, orthodox: true },
+            Region {
+                southern: true,
+                orthodox: false,
+            },
+            Region {
+                southern: false,
+                orthodox: true,
+            },
+            Region {
+                southern: true,
+                orthodox: true,
+            },
         ];
 
         let mut produced = BTreeSet::new();
@@ -737,7 +887,14 @@ mod tests {
     fn missing_sun_times_render_as_dashes() {
         let mut w = weather();
         w.sunrise = None;
-        let view = view(at(4, 26, 12, 0), &Units::default(), &Visibility::default(), None, Some(&w), None);
+        let view = view(
+            at(4, 26, 12, 0),
+            &Units::default(),
+            &Visibility::default(),
+            None,
+            Some(&w),
+            None,
+        );
         assert_eq!(view.weather.unwrap().sunrise, "--:--");
     }
 }

@@ -49,7 +49,11 @@ pub struct PhotosSettings {
 
 impl Default for PhotosSettings {
     fn default() -> Self {
-        Self { source: "unsplash".into(), refresh_interval: 30, enable_festive_queries: true }
+        Self {
+            source: "unsplash".into(),
+            refresh_interval: 30,
+            enable_festive_queries: true,
+        }
     }
 }
 
@@ -76,7 +80,13 @@ pub struct LocationSettings {
 
 impl Default for LocationSettings {
     fn default() -> Self {
-        Self { mode: "auto".into(), name: String::new(), latitude: None, longitude: None, country: None }
+        Self {
+            mode: "auto".into(),
+            name: String::new(),
+            latitude: None,
+            longitude: None,
+            country: None,
+        }
     }
 }
 
@@ -103,7 +113,10 @@ pub struct SystemSettings {
 
 impl Default for SystemSettings {
     fn default() -> Self {
-        Self { launch_at_login: false, keep_screen_on: true }
+        Self {
+            launch_at_login: false,
+            keep_screen_on: true,
+        }
     }
 }
 
@@ -141,7 +154,8 @@ impl LocationSettings {
     /// A manual place needs real coordinates; without them the screen falls back to
     /// finding itself. Names are trimmed and kept short, since the screen prints them.
     pub fn validate(&mut self) {
-        let valid = |value: Option<f64>, limit: f64| value.filter(|v| v.is_finite() && v.abs() <= limit);
+        let valid =
+            |value: Option<f64>, limit: f64| value.filter(|v| v.is_finite() && v.abs() <= limit);
         self.latitude = valid(self.latitude, 90.0);
         self.longitude = valid(self.longitude, 180.0);
         self.name = self.name.trim().chars().take(LOCATION_NAME_MAX).collect();
@@ -183,7 +197,11 @@ fn config_dir() -> Result<PathBuf, String> {
     {
         dirs::home_dir()
             .ok_or_else(|| "Failed to get home directory".to_string())
-            .map(|home| home.join("Library").join("Application Support").join("idleview"))
+            .map(|home| {
+                home.join("Library")
+                    .join("Application Support")
+                    .join("idleview")
+            })
     }
 
     #[cfg(target_os = "linux")]
@@ -282,7 +300,9 @@ fn persist_to_disk(settings: &Settings) -> Result<(), String> {
 /// Rename an unreadable settings file to `settings.json.unreadable`, replacing any
 /// earlier one.
 fn set_aside_unreadable_settings() {
-    let Ok(path) = get_settings_path() else { return };
+    let Ok(path) = get_settings_path() else {
+        return;
+    };
     let aside = path.with_file_name("settings.json.unreadable");
     match fs::rename(&path, &aside) {
         Ok(()) => eprintln!("The unreadable file was kept as {}", aside.display()),
@@ -413,8 +433,7 @@ fn read_settings_from_disk() -> Result<Settings, String> {
         let content = fs::read_to_string(&settings_path)
             .map_err(|e| format!("Failed to read settings file: {}", e))?;
 
-        serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse settings JSON: {}", e))
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings JSON: {}", e))
     } else {
         Ok(Settings::default())
     }
@@ -470,7 +489,10 @@ mod tests {
 
         assert_eq!(settings.units.temperature_unit, "fahrenheit");
         assert!(!settings.display.show_location);
-        assert!(settings.display.show_weekday, "missing toggles default to shown");
+        assert!(
+            settings.display.show_weekday,
+            "missing toggles default to shown"
+        );
         assert_eq!(settings.photos.refresh_interval, 60);
         assert!(!settings.photos.enable_festive_queries);
         assert_eq!(settings.secrets.auth_token, "K7PMX2QD");
@@ -513,7 +535,9 @@ mod tests {
         settings.secrets.auth_token = "TOKEN123".to_string();
 
         let redacted = settings.redacted();
-        assert!(!serde_json::to_string(&redacted).unwrap().contains("TOKEN123"));
+        assert!(!serde_json::to_string(&redacted)
+            .unwrap()
+            .contains("TOKEN123"));
         assert!(redacted.get("secrets").is_none());
     }
 
@@ -543,14 +567,27 @@ mod tests {
         assert_eq!(location.name, "Cluj-Napoca");
         assert_eq!(location.country.as_deref(), Some("RO"));
 
-        for (latitude, longitude) in [(Some(91.0), Some(0.0)), (Some(0.0), Some(f64::NAN)), (None, Some(10.0))] {
-            let mut location = LocationSettings { mode: "manual".into(), latitude, longitude, ..LocationSettings::default() };
+        for (latitude, longitude) in [
+            (Some(91.0), Some(0.0)),
+            (Some(0.0), Some(f64::NAN)),
+            (None, Some(10.0)),
+        ] {
+            let mut location = LocationSettings {
+                mode: "manual".into(),
+                latitude,
+                longitude,
+                ..LocationSettings::default()
+            };
             location.validate();
             assert_eq!(location.mode, "auto", "{latitude:?}, {longitude:?}");
             assert_eq!(location.manual(), None);
         }
 
-        let mut location = LocationSettings { mode: "gps".into(), country: Some("ROU".into()), ..LocationSettings::default() };
+        let mut location = LocationSettings {
+            mode: "gps".into(),
+            country: Some("ROU".into()),
+            ..LocationSettings::default()
+        };
         location.validate();
         assert_eq!(location.mode, "auto");
         assert_eq!(location.country, None);
@@ -577,7 +614,11 @@ mod tests {
     #[test]
     fn tests_never_touch_the_real_settings() {
         let path = get_settings_path().unwrap();
-        assert!(path.starts_with(std::env::temp_dir()), "{} is not a test directory", path.display());
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{} is not a test directory",
+            path.display()
+        );
     }
 
     #[test]
@@ -590,7 +631,11 @@ mod tests {
         write_atomic(&path, b"second").unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "second");
-        let names: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
         let _ = fs::remove_dir_all(dir);
     }

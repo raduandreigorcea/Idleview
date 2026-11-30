@@ -33,7 +33,10 @@ pub fn dir() -> Result<PathBuf, String> {
 /// Ids are 16 lowercase hex characters that we generated. Checking the shape before
 /// any file access is what keeps `../settings` out of a path.
 pub fn is_valid_id(id: &str) -> bool {
-    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn photo_path(id: &str) -> Option<PathBuf> {
@@ -60,7 +63,10 @@ pub fn remove(id: &str) -> Result<bool, String> {
 pub fn pick(current: Option<&str>) -> Option<String> {
     use rand::seq::SliceRandom;
     let ids = list();
-    let others: Vec<&String> = ids.iter().filter(|id| Some(id.as_str()) != current).collect();
+    let others: Vec<&String> = ids
+        .iter()
+        .filter(|id| Some(id.as_str()) != current)
+        .collect();
     others
         .choose(&mut rand::thread_rng())
         .map(|id| id.to_string())
@@ -176,7 +182,10 @@ fn decode_error(error: image::ImageError) -> AddError {
 fn write_jpeg(photo: &DynamicImage, path: &Path) -> Result<(), String> {
     let mut bytes = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, QUALITY);
-    photo.to_rgb8().write_with_encoder(encoder).map_err(|e| e.to_string())?;
+    photo
+        .to_rgb8()
+        .write_with_encoder(encoder)
+        .map_err(|e| e.to_string())?;
     settings_manager::write_atomic(path, &bytes)
 }
 
@@ -185,7 +194,8 @@ mod tests {
     use super::*;
 
     fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("idleview-library-{:x}", rand::random::<u64>()));
+        let dir =
+            std::env::temp_dir().join(format!("idleview-library-{:x}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -221,7 +231,10 @@ mod tests {
     fn anything_but_an_image_is_refused() {
         let dir = temp_dir();
         assert_eq!(add_in(&dir, b"not an image"), Err(AddError::NotAnImage));
-        assert_eq!(add_in(&dir, b"<svg xmlns='http://www.w3.org/2000/svg'/>"), Err(AddError::NotAnImage));
+        assert_eq!(
+            add_in(&dir, b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+            Err(AddError::NotAnImage)
+        );
         assert!(list_in(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -250,7 +263,14 @@ mod tests {
     #[test]
     fn ids_cannot_reach_outside_the_library() {
         let dir = Path::new("/library");
-        for id in ["../settings", "..\\settings", "0123456789abcdeg", "0123456789ABCDEF", "", "abc"] {
+        for id in [
+            "../settings",
+            "..\\settings",
+            "0123456789abcdeg",
+            "0123456789ABCDEF",
+            "",
+            "abc",
+        ] {
             assert!(photo_path_in(dir, id).is_none(), "{id:?} should be refused");
             assert_eq!(remove_in(dir, id), Ok(false));
         }

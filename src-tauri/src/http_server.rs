@@ -1,23 +1,26 @@
+use async_stream::stream;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response, sse::{Event, KeepAlive, Sse}},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
+use futures::stream::Stream;
 use serde_json::json;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::convert::Infallible;
 use tauri::{Emitter, Manager};
+use tokio::sync::broadcast;
 use tower::ServiceBuilder;
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer};
-use tracing::{info, error};
-use tokio::sync::broadcast;
-use futures::stream::Stream;
-use async_stream::stream;
+use tracing::{error, info};
 
 use crate::dashboard::Dashboard;
 use crate::library::{self, AddError};
@@ -133,11 +136,17 @@ pub struct AppError {
 
 impl AppError {
     fn internal(message: impl Into<String>) -> Self {
-        Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: message.into() }
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: message.into(),
+        }
     }
 
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into() }
+        Self {
+            status,
+            message: message.into(),
+        }
     }
 
     fn unauthorized() -> Self {
@@ -247,11 +256,10 @@ async fn reset_settings(
 ) -> Result<Json<serde_json::Value>, AppError> {
     authorize(&headers)?;
 
-    let saved = settings_manager::write_settings(&Settings::default())
-        .map_err(|e| {
-            error!("Failed to reset settings: {}", e);
-            AppError::internal(e)
-        })?;
+    let saved = settings_manager::write_settings(&Settings::default()).map_err(|e| {
+        error!("Failed to reset settings: {}", e);
+        AppError::internal(e)
+    })?;
 
     info!("Settings reset to defaults successfully");
     notify_settings_changed(&state, &saved, client_id(&headers));
@@ -310,16 +318,22 @@ async fn install_update(
         ));
     }
     if !state.system.begin_install() {
-        return Err(AppError::new(StatusCode::CONFLICT, "An update is already being installed"));
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "An update is already being installed",
+        ));
     }
 
     tauri::async_runtime::spawn(async move {
         let photos = state.photos.clone();
-        let report = |stage: &str| photos.broadcast(&json!({ "type": "update-progress", "stage": stage }));
+        let report =
+            |stage: &str| photos.broadcast(&json!({ "type": "update-progress", "stage": stage }));
         if let Err(e) = system::install_update(&state.app, report).await {
             error!("Update failed: {}", e);
             state.system.end_install();
-            state.photos.broadcast(&json!({ "type": "update-progress", "stage": "failed", "error": e }));
+            state
+                .photos
+                .broadcast(&json!({ "type": "update-progress", "stage": "failed", "error": e }));
         }
     });
     Ok(StatusCode::ACCEPTED)
@@ -354,19 +368,36 @@ async fn search_places(
         return Ok(Json(Vec::new()));
     }
     let name: String = name.chars().take(100).collect();
-    let language = settings_manager::read_settings().map(|s| s.units.language).unwrap_or_else(|_| "en".into());
+    let language = settings_manager::read_settings()
+        .map(|s| s.units.language)
+        .unwrap_or_else(|_| "en".into());
 
     let body: serde_json::Value = state
         .http
         .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", name.as_str()), ("count", "8"), ("language", language.as_str()), ("format", "json")])
+        .query(&[
+            ("name", name.as_str()),
+            ("count", "8"),
+            ("language", language.as_str()),
+            ("format", "json"),
+        ])
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, format!("The place search is unavailable: {e}")))?
+        .map_err(|e| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("The place search is unavailable: {e}"),
+            )
+        })?
         .json()
         .await
-        .map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, format!("The place search sent nonsense: {e}")))?;
+        .map_err(|e| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("The place search sent nonsense: {e}"),
+            )
+        })?;
 
     Ok(Json(parse_places(&body)))
 }
@@ -374,7 +405,12 @@ async fn search_places(
 /// Open-Meteo answers `{"results": [...]}`, or no `results` at all when nothing matches.
 fn parse_places(body: &serde_json::Value) -> Vec<Place> {
     let text = |value: &serde_json::Value, key: &str| {
-        value.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
     };
     body.get("results")
         .and_then(|results| results.as_array())
@@ -405,9 +441,7 @@ async fn health_check() -> Json<serde_json::Value> {
 }
 
 /// GET /api/photo/current - what the screen is showing right now
-async fn get_current_photo(
-    State(state): State<AppState>,
-) -> Result<Json<Option<Photo>>, AppError> {
+async fn get_current_photo(State(state): State<AppState>) -> Result<Json<Option<Photo>>, AppError> {
     state.photos.get().map(Json).map_err(AppError::internal)
 }
 
@@ -425,12 +459,16 @@ async fn list_photos(headers: HeaderMap) -> Result<Json<Vec<String>>, AppError> 
 /// GET /api/photos/:id/thumb - a small JPEG for the panel's grid
 async fn photo_thumb(headers: HeaderMap, Path(id): Path<String>) -> Result<Response, AppError> {
     authorize(&headers)?;
-    let path = library::thumb_path(&id).ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "No such photo"))?;
+    let path = library::thumb_path(&id)
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "No such photo"))?;
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "No such photo"))?;
     Ok((
-        [(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")],
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
         bytes,
     )
         .into_response())
@@ -449,14 +487,23 @@ async fn upload_photo(
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
         .map_err(|e| match e {
-            AddError::NotAnImage => AppError::new(StatusCode::BAD_REQUEST, "That file is not a JPEG, PNG or WebP image"),
+            AddError::NotAnImage => AppError::new(
+                StatusCode::BAD_REQUEST,
+                "That file is not a JPEG, PNG or WebP image",
+            ),
             AddError::TooLarge => AppError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!("That picture is too big ({} megapixels at most)", library::MAX_PIXELS / 1_000_000),
+                format!(
+                    "That picture is too big ({} megapixels at most)",
+                    library::MAX_PIXELS / 1_000_000
+                ),
             ),
             AddError::Full => AppError::new(
                 StatusCode::CONFLICT,
-                format!("The library is full ({} photos). Remove some first.", library::MAX_PHOTOS),
+                format!(
+                    "The library is full ({} photos). Remove some first.",
+                    library::MAX_PHOTOS
+                ),
             ),
             AddError::Storage(e) => AppError::internal(e),
         })?;
@@ -491,7 +538,10 @@ async fn next_photo(
     authorize(&headers)?;
     let settings = settings_manager::read_settings().map_err(AppError::internal)?;
     if !settings.photos.local() {
-        return Err(AppError::new(StatusCode::CONFLICT, "Next photo only works with My photos"));
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "Next photo only works with My photos",
+        ));
     }
     state.dashboard.next_photo();
     Ok(Json(json!({ "ok": true })))
@@ -528,10 +578,7 @@ async fn events_stream(
 /// Create the router with all routes
 fn create_router(state: AppState, static_dir: PathBuf) -> Router {
     let api_routes = Router::new()
-        .route(
-            "/settings",
-            get(get_settings).patch(patch_settings),
-        )
+        .route("/settings", get(get_settings).patch(patch_settings))
         .route("/settings/reset", post(reset_settings))
         .route("/photo/current", get(get_current_photo))
         .route(
@@ -589,12 +636,32 @@ pub fn lan_ip() -> Option<String> {
 /// Interface names that are VPNs, containers or VMs: a phone cannot reach those.
 fn is_virtual_interface(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vethernet", "hyper-v", "virtualbox", "vmware",
-     "tun", "tap", "wg", "utun", "zt", "tailscale", "zerotier", "nordlynx", "wireguard", "openvpn"]
-        .iter()
-        // Short markers only as a prefix ("tun0"), so "tap" cannot match inside a word;
-        // long ones anywhere, for Windows' descriptive names ("vEthernet (WSL)").
-        .any(|marker| name.starts_with(marker) || (marker.len() > 4 && name.contains(marker)))
+    [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "vethernet",
+        "hyper-v",
+        "virtualbox",
+        "vmware",
+        "tun",
+        "tap",
+        "wg",
+        "utun",
+        "zt",
+        "tailscale",
+        "zerotier",
+        "nordlynx",
+        "wireguard",
+        "openvpn",
+    ]
+    .iter()
+    // Short markers only as a prefix ("tun0"), so "tap" cannot match inside a word;
+    // long ones anywhere, for Windows' descriptive names ("vEthernet (WSL)").
+    .any(|marker| name.starts_with(marker) || (marker.len() > 4 && name.contains(marker)))
 }
 
 /// The usual home-network ranges (RFC 1918).
@@ -602,7 +669,10 @@ fn is_lan(ip: &std::net::IpAddr) -> bool {
     matches!(ip, std::net::IpAddr::V4(v4) if v4.is_private())
 }
 
-fn pick_lan_ip(default: Option<std::net::IpAddr>, interfaces: &[(String, std::net::IpAddr)]) -> Option<std::net::IpAddr> {
+fn pick_lan_ip(
+    default: Option<std::net::IpAddr>,
+    interfaces: &[(String, std::net::IpAddr)],
+) -> Option<std::net::IpAddr> {
     let usable = |name: &str, ip: &std::net::IpAddr| is_lan(ip) && !is_virtual_interface(name);
     let default_is_usable = default.is_some_and(|ip| {
         interfaces.iter().any(|(name, candidate)| *candidate == ip && usable(name, candidate))
@@ -632,8 +702,7 @@ pub async fn start_server(
     // would take down the whole app over a logging detail.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
 
@@ -647,7 +716,13 @@ pub async fn start_server(
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .unwrap_or_default();
-    let state = AppState { app: app_handle.clone(), dashboard, photos, system, http };
+    let state = AppState {
+        app: app_handle.clone(),
+        dashboard,
+        photos,
+        system,
+        http,
+    };
 
     let static_dir = if cfg!(debug_assertions) {
         PathBuf::from("idleview-control")
@@ -701,10 +776,16 @@ mod tests {
         assert!(photos.get().unwrap().is_none());
 
         photos.set(photo("https://example.com/1.jpg")).unwrap();
-        assert_eq!(photos.get().unwrap().unwrap().url, "https://example.com/1.jpg");
+        assert_eq!(
+            photos.get().unwrap().unwrap().url,
+            "https://example.com/1.jpg"
+        );
 
         photos.set(photo("https://example.com/2.jpg")).unwrap();
-        assert_eq!(photos.get().unwrap().unwrap().url, "https://example.com/2.jpg");
+        assert_eq!(
+            photos.get().unwrap().unwrap().url,
+            "https://example.com/2.jpg"
+        );
     }
 
     #[test]
@@ -714,7 +795,9 @@ mod tests {
 
         photos.set(photo("https://example.com/1.jpg")).unwrap();
 
-        let event = rx.try_recv().expect("subscriber should receive the photo event");
+        let event = rx
+            .try_recv()
+            .expect("subscriber should receive the photo event");
         assert!(event.contains("\"type\":\"photo-updated\""));
         assert!(event.contains("https://example.com/1.jpg"));
     }
@@ -747,7 +830,9 @@ mod tests {
 
     #[test]
     fn a_request_with_the_real_token_is_allowed() {
-        let _guard = settings_manager::TOKEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = settings_manager::TOKEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let token = settings_manager::ensure_auth_token().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(TOKEN_HEADER, HeaderValue::from_str(&token).unwrap());
@@ -764,14 +849,20 @@ mod tests {
         ]});
         let places = parse_places(&body);
         assert_eq!(places.len(), 2);
-        assert_eq!(places[0], Place {
-            name: "Cluj-Napoca".into(),
-            detail: "Județul Cluj, România".into(),
-            latitude: 46.76667,
-            longitude: 23.6,
-            country: Some("RO".into()),
-        });
-        assert_eq!((places[1].detail.as_str(), places[1].country.as_deref()), ("France", None));
+        assert_eq!(
+            places[0],
+            Place {
+                name: "Cluj-Napoca".into(),
+                detail: "Județul Cluj, România".into(),
+                latitude: 46.76667,
+                longitude: 23.6,
+                country: Some("RO".into()),
+            }
+        );
+        assert_eq!(
+            (places[1].detail.as_str(), places[1].country.as_deref()),
+            ("France", None)
+        );
 
         assert!(parse_places(&json!({ "generationtime_ms": 0.08 })).is_empty());
     }
@@ -786,17 +877,29 @@ mod tests {
             ("tun0".to_string(), ip("10.8.0.2")),
         ];
         // The default route is the Wi-Fi: use it.
-        assert_eq!(pick_lan_ip(Some(ip("192.168.1.130")), &interfaces), Some(ip("192.168.1.130")));
+        assert_eq!(
+            pick_lan_ip(Some(ip("192.168.1.130")), &interfaces),
+            Some(ip("192.168.1.130"))
+        );
         // The default route goes through the VPN: the Wi-Fi is still where the phone is.
-        assert_eq!(pick_lan_ip(Some(ip("10.8.0.2")), &interfaces), Some(ip("192.168.1.130")));
+        assert_eq!(
+            pick_lan_ip(Some(ip("10.8.0.2")), &interfaces),
+            Some(ip("192.168.1.130"))
+        );
         // Windows names its adapters in words.
         let windows = vec![
             ("vEthernet (WSL)".to_string(), ip("172.20.240.1")),
             ("Wi-Fi".to_string(), ip("192.168.0.42")),
         ];
-        assert_eq!(pick_lan_ip(Some(ip("172.20.240.1")), &windows), Some(ip("192.168.0.42")));
+        assert_eq!(
+            pick_lan_ip(Some(ip("172.20.240.1")), &windows),
+            Some(ip("192.168.0.42"))
+        );
         // Nothing private at all: whatever the routing table says beats nothing.
-        assert_eq!(pick_lan_ip(Some(ip("100.64.0.5")), &[]), Some(ip("100.64.0.5")));
+        assert_eq!(
+            pick_lan_ip(Some(ip("100.64.0.5")), &[]),
+            Some(ip("100.64.0.5"))
+        );
         assert_eq!(pick_lan_ip(None, &[]), None);
     }
 

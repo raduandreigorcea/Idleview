@@ -56,7 +56,9 @@ fn qr_data_url(text: &str) -> Result<String, String> {
 /// What the dashboard needs to show a pairing card: where the control panel lives
 /// and the token required to change anything through it.
 #[tauri::command]
-fn get_server_info(server: tauri::State<'_, http_server::ServerStatus>) -> Result<ServerInfo, String> {
+fn get_server_info(
+    server: tauri::State<'_, http_server::ServerStatus>,
+) -> Result<ServerInfo, String> {
     let token = settings_manager::ensure_auth_token()?;
     // The LAN address: 127.0.0.1 is useless to the phone being paired.
     let ip = http_server::lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
@@ -78,7 +80,6 @@ fn rotate_token() -> Result<(), String> {
     settings_manager::rotate_auth_token().map(|_| ())
 }
 
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Load .env if present, so IDLEVIEW_PHOTO_PROXY can point the app at a local
@@ -97,7 +98,10 @@ pub fn run() {
 
             // Launch at login and keeping the screen on, as the settings say.
             let system = system::System::start(&handle);
-            system.apply(&handle, &settings_manager::read_settings().unwrap_or_default().system);
+            system.apply(
+                &handle,
+                &settings_manager::read_settings().unwrap_or_default().system,
+            );
             app.manage(system.clone());
 
             // The webview may read the user's own photos from disk, and nothing else.
@@ -115,7 +119,8 @@ pub fn run() {
             app.manage(server.clone());
             tauri::async_runtime::spawn(async move {
                 let result =
-                    http_server::start_server(HTTP_PORT, handle.clone(), photos, dashboard, system).await;
+                    http_server::start_server(HTTP_PORT, handle.clone(), photos, dashboard, system)
+                        .await;
                 if let Err(e) = result {
                     eprintln!("HTTP server error: {}", e);
                     // Tell the screen, which shows it on the pairing card.
@@ -126,7 +131,11 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_view, get_server_info, rotate_token])
+        .invoke_handler(tauri::generate_handler![
+            get_view,
+            get_server_info,
+            rotate_token
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -139,7 +148,10 @@ mod tests {
     fn the_token_travels_in_the_fragment_not_the_query() {
         let url = pairing_url("http://192.168.1.130:8737", "K7PMX2QD");
         assert_eq!(url, "http://192.168.1.130:8737/#token=K7PMX2QD");
-        assert!(!url.contains('?'), "a query string would reach the server's logs");
+        assert!(
+            !url.contains('?'),
+            "a query string would reach the server's logs"
+        );
     }
 
     #[test]

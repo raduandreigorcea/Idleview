@@ -204,7 +204,10 @@ async fn latest_release(client: &reqwest::Client) -> Result<Release, String> {
 fn newer_release(current: &semver::Version, release: Release) -> Option<Update> {
     let tag = release.tag_name.trim();
     let version = semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-    (version > *current).then(|| Update { version: version.to_string(), url: release.html_url })
+    (version > *current).then(|| Update {
+        version: version.to_string(),
+        url: release.html_url,
+    })
 }
 
 #[cfg(test)]
@@ -212,14 +215,23 @@ mod tests {
     use super::*;
 
     fn release(tag: &str) -> Release {
-        Release { tag_name: tag.into(), html_url: "https://github.com/raduandreigorcea/Idleview/releases/tag/x".into() }
+        Release {
+            tag_name: tag.into(),
+            html_url: "https://github.com/raduandreigorcea/Idleview/releases/tag/x".into(),
+        }
     }
 
     #[test]
     fn only_a_newer_version_is_an_update() {
         let current = semver::Version::parse("1.2.3").unwrap();
-        assert_eq!(newer_release(&current, release("v1.3.0")).unwrap().version, "1.3.0");
-        assert_eq!(newer_release(&current, release("1.2.10")).unwrap().version, "1.2.10");
+        assert_eq!(
+            newer_release(&current, release("v1.3.0")).unwrap().version,
+            "1.3.0"
+        );
+        assert_eq!(
+            newer_release(&current, release("1.2.10")).unwrap().version,
+            "1.2.10"
+        );
         assert!(newer_release(&current, release("v1.2.3")).is_none());
         assert!(newer_release(&current, release("v1.0.0")).is_none());
         assert!(newer_release(&current, release("nightly")).is_none());

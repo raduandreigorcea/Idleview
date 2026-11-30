@@ -2,9 +2,10 @@ name: Release
 
 # Releases are cut by pushing a version tag:
 #
-#   git tag v1.1.0 && git push origin v1.1.0
+#   1. raise the version in src-tauri/tauri.conf.json and src-tauri/Cargo.toml
+#   2. git tag v1.2.0 && git push origin v1.2.0
 #
-# The tag is the version. Pushing to main no longer ships anything, so a typo fix does
+# The tag must match that version, or the release stops before building. Pushing to main no longer ships anything, so a typo fix does
 # not publish installers. You can also run this by hand from the Actions tab on a tag.
 on:
   push:
@@ -50,12 +51,17 @@ jobs:
         with:
           submodules: recursive
 
-      # v1.2.3 -> 1.2.3, stamped into tauri.conf.json on the runner only (never committed).
-      - name: Set release version
+      # v1.2.3 must match the version in the code, so a release cannot ship a stale one.
+      - name: Check the version matches the tag
         shell: bash
         run: |
           V="${GITHUB_REF_NAME#v}"
-          node -e "const fs=require('fs');const f='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$V"
+          CONF=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          if [ "$CONF" != "$V" ] || [ "$CARGO" != "$V" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but tauri.conf.json says $CONF and Cargo.toml says $CARGO. Raise the version first."
+            exit 1
+          fi
 
       # Tauri v2's Linux toolchain. `rpm` is needed for the .rpm bundle target.
       - name: Install Linux system dependencies

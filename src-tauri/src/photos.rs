@@ -176,7 +176,12 @@ mod tests {
 
     #[test]
     fn sizing_params_are_replaced_not_duplicated() {
-        let url = sized_url("https://images.unsplash.com/photo-1?ixid=ABC&q=80&w=1080&fit=max", 1920, 1080).unwrap();
+        let url = sized_url(
+            "https://images.unsplash.com/photo-1?ixid=ABC&q=80&w=1080&fit=max",
+            1920,
+            1080,
+        )
+        .unwrap();
         assert!(url.contains("ixid=ABC"));
         assert_eq!(url.matches("q=").count(), 1);
         assert_eq!(url.matches("w=").count(), 1);

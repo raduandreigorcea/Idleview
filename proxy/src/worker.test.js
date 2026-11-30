@@ -218,6 +218,34 @@ describe('web view', () => {
     expect(view.period).toMatch(/^(AM|PM)$/)
   })
 
+  it('speaks the visitor\'s language, and English when it cannot', async () => {
+    const { ctx } = runtime()
+    servicesStub()
+    const inRomanian = new Request('https://idleview.test/api/view', { headers: { 'Accept-Language': 'ro-RO,ro;q=0.9,en;q=0.8' } })
+    const { view } = await (await handleView(inRomanian, env, ctx, bucharest)).json()
+    expect(view.labels.sunrise).toBe('Răsărit')
+    expect(['Luni', 'Marți', 'Miercuri', 'Joi', 'Vineri', 'Sâmbătă', 'Duminică']).toContain(view.weekday)
+
+    const inJapanese = new Request('https://idleview.test/api/view', { headers: { 'Accept-Language': 'ja' } })
+    const english = await (await handleView(inJapanese, env, ctx, bucharest)).json()
+    expect(english.view.labels.sunrise).toBe('Sunrise')
+  })
+
+  it('turns the seasons around south of the equator', async () => {
+    const { ctx } = runtime()
+    const calls = servicesStub()
+    const sydney = { city: 'Sydney', country: 'AU', latitude: '-33.87', longitude: '151.21', timezone: 'Australia/Sydney' }
+    await handleView(request(), env, ctx, sydney)
+
+    const search = new URL(calls.find(url => url.includes('api.unsplash.com'))).searchParams.get('query')
+    const month = Number(localTime(new Date(), 'Australia/Sydney').slice(5, 7))
+    const southern = { 12: 'summer', 1: 'summer', 2: 'summer', 3: 'autumn', 4: 'autumn', 5: 'autumn', 6: 'winter', 7: 'winter', 8: 'winter', 9: 'spring', 10: 'spring', 11: 'spring' }[month]
+    // A holiday search (Christmas, Easter...) has no season in it; any other must match.
+    if (!['christmas', 'new year', 'halloween', 'easter'].includes(search)) {
+      expect(search.startsWith(southern)).toBe(true)
+    }
+  })
+
   it('computes the visitor\'s wall-clock time', () => {
     const instant = new Date('2026-04-26T07:42:05Z')
     expect(localTime(instant, 'Europe/Bucharest')).toBe('2026-04-26T10:42:05')

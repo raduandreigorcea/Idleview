@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use idleview_core::{Units, Visibility};
@@ -19,6 +19,8 @@ pub struct Settings {
     pub units: Units,
     pub display: Visibility,
     pub photos: PhotosSettings,
+    pub location: LocationSettings,
+    pub system: SystemSettings,
     /// Never leaves the process over HTTP - see `redacted`. Persisted to the
     /// settings file like everything else, but stripped from every API response.
     pub secrets: SecretSettings,
@@ -47,7 +49,11 @@ pub struct PhotosSettings {
 
 impl Default for PhotosSettings {
     fn default() -> Self {
-        Self { source: "unsplash".into(), refresh_interval: 30, enable_festive_queries: true }
+        Self {
+            source: "unsplash".into(),
+            refresh_interval: 30,
+            enable_festive_queries: true,
+        }
     }
 }
 
@@ -56,6 +62,65 @@ impl PhotosSettings {
         self.source == "local"
     }
 }
+
+/// Where the screen is. "auto" asks an IP geolocation service (rough, and wrong behind a
+/// VPN); "manual" uses a place the user picked in the control panel.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct LocationSettings {
+    /// "auto" or "manual".
+    pub mode: String,
+    /// What the screen shows, e.g. "Cluj-Napoca".
+    pub name: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// ISO 3166-1 alpha-2, e.g. "RO". Picks Easter's date.
+    pub country: Option<String>,
+}
+
+impl Default for LocationSettings {
+    fn default() -> Self {
+        Self {
+            mode: "auto".into(),
+            name: String::new(),
+            latitude: None,
+            longitude: None,
+            country: None,
+        }
+    }
+}
+
+impl LocationSettings {
+    /// The manual place, if one is set and usable.
+    pub fn manual(&self) -> Option<(f64, f64)> {
+        if self.mode != "manual" {
+            return None;
+        }
+        Some((self.latitude?, self.longitude?))
+    }
+}
+
+/// How the app behaves on the machine it runs on.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct SystemSettings {
+    /// Start Idleview when the user logs in. Off until asked for: installing an app
+    /// should not quietly add it to startup.
+    pub launch_at_login: bool,
+    /// Stop the display sleeping while Idleview runs - the point of an always-on screen.
+    pub keep_screen_on: bool,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_login: false,
+            keep_screen_on: true,
+        }
+    }
+}
+
+const LOCATION_NAME_MAX: usize = 80;
 
 // Every write path funnels through `validate`, so a hand-rolled `curl` or a stale
 // panel cannot persist a value the rest of the app cannot cope with.
@@ -72,6 +137,7 @@ impl Settings {
             .photos
             .refresh_interval
             .clamp(REFRESH_INTERVAL_MIN, REFRESH_INTERVAL_MAX);
+        self.location.validate();
     }
 
     /// The shape the HTTP API is allowed to hand out: everything except `secrets`.
@@ -84,13 +150,47 @@ impl Settings {
     }
 }
 
-/// Get the cross-platform settings file path
+impl LocationSettings {
+    /// A manual place needs real coordinates; without them the screen falls back to
+    /// finding itself. Names are trimmed and kept short, since the screen prints them.
+    pub fn validate(&mut self) {
+        let valid =
+            |value: Option<f64>, limit: f64| value.filter(|v| v.is_finite() && v.abs() <= limit);
+        self.latitude = valid(self.latitude, 90.0);
+        self.longitude = valid(self.longitude, 180.0);
+        self.name = self.name.trim().chars().take(LOCATION_NAME_MAX).collect();
+        self.country = self
+            .country
+            .as_deref()
+            .map(|code| code.trim().to_ascii_uppercase())
+            .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()));
+
+        if self.mode != "manual" || self.latitude.is_none() || self.longitude.is_none() {
+            self.mode = "auto".into();
+        }
+    }
+}
+
+/// Get the cross-platform settings file path. Everything else the app keeps on disk
+/// (the photo cache, the user's photos) lives beside it.
 pub fn get_settings_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("settings.json"))
+}
+
+/// Tests get a directory of their own, so `cargo test` can never rewrite the real
+/// settings of the machine it runs on (or mint a control token in them).
+#[cfg(test)]
+fn config_dir() -> Result<PathBuf, String> {
+    Ok(std::env::temp_dir().join(format!("idleview-test-{}", std::process::id())))
+}
+
+#[cfg(not(test))]
+fn config_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         std::env::var("APPDATA")
             .map_err(|_| "Failed to get APPDATA directory".to_string())
-            .map(|appdata| PathBuf::from(appdata).join("idleview").join("settings.json"))
+            .map(|appdata| PathBuf::from(appdata).join("idleview"))
     }
 
     #[cfg(target_os = "macos")]
@@ -101,7 +201,6 @@ pub fn get_settings_path() -> Result<PathBuf, String> {
                 home.join("Library")
                     .join("Application Support")
                     .join("idleview")
-                    .join("settings.json")
             })
     }
 
@@ -109,13 +208,40 @@ pub fn get_settings_path() -> Result<PathBuf, String> {
     {
         dirs::config_dir()
             .ok_or_else(|| "Failed to get config directory".to_string())
-            .map(|config| config.join("idleview").join("settings.json"))
+            .map(|config| config.join("idleview"))
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Err("Unsupported platform".to_string())
     }
+}
+
+/// Replace `path` so that a reader - including this app after a power cut - finds either
+/// the old contents or the new, never a half-written file. Writes a sibling temp file,
+/// flushes it to the disk, then renames it over the original (a rename within one
+/// directory is atomic, and replaces the target on Windows too).
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("Not a file path: {}", path.display()))?;
+    let mut temp_name = file_name.to_os_string();
+    temp_name.push(".tmp");
+    let temp = path.with_file_name(temp_name);
+
+    let result = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+
+    result.map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("Failed to write {}: {}", path.display(), e)
+    })
 }
 
 /// Ensure the settings directory exists
@@ -133,7 +259,17 @@ fn ensure_settings_dir() -> Result<(), String> {
 /// Get the shared cache, loading from disk on first access
 fn settings_cache() -> &'static RwLock<Settings> {
     SETTINGS_CACHE.get_or_init(|| {
-        let mut settings = read_settings_from_disk().unwrap_or_default();
+        let mut settings = match read_settings_from_disk() {
+            Ok(settings) => settings,
+            Err(e) => {
+                // Starting from defaults is the only way to keep the screen running, but
+                // the next write would destroy the file for good. Move it aside first,
+                // so the settings (and the pairing token) can still be recovered by hand.
+                eprintln!("Settings could not be read, starting from defaults: {}", e);
+                set_aside_unreadable_settings();
+                Settings::default()
+            }
+        };
         // A file written by an older build (or hand-edited) can hold values this
         // build cannot honour, so clamp on the way in as well as on the way out.
         settings.validate();
@@ -158,8 +294,20 @@ fn persist_to_disk(settings: &Settings) -> Result<(), String> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
 
-    fs::write(&settings_path, json)
-        .map_err(|e| format!("Failed to write settings file: {}", e))
+    write_atomic(&settings_path, json.as_bytes())
+}
+
+/// Rename an unreadable settings file to `settings.json.unreadable`, replacing any
+/// earlier one.
+fn set_aside_unreadable_settings() {
+    let Ok(path) = get_settings_path() else {
+        return;
+    };
+    let aside = path.with_file_name("settings.json.unreadable");
+    match fs::rename(&path, &aside) {
+        Ok(()) => eprintln!("The unreadable file was kept as {}", aside.display()),
+        Err(e) => eprintln!("Could not keep the unreadable settings file: {}", e),
+    }
 }
 
 /// Carry `secrets` across a write from an untrusted client. The auth token is never
@@ -238,6 +386,29 @@ pub fn ensure_auth_token() -> Result<String, String> {
     Ok(cached.secrets.auth_token.clone())
 }
 
+/// Tests that read the real token and tests that rotate it run in parallel; holding this
+/// keeps a rotation from landing between a read and its check.
+#[cfg(test)]
+pub static TOKEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Replace the token with a new one, unpairing every device that holds the old one
+/// (a lost phone, say). Returns the new token.
+pub fn rotate_auth_token() -> Result<String, String> {
+    let mut cached = settings_cache()
+        .write()
+        .map_err(|e| format!("Failed to acquire write lock: {}", e))?;
+
+    let mut updated = cached.clone();
+    let previous = updated.secrets.auth_token.clone();
+    // Vanishingly unlikely, but a "new" token equal to the old one would unpair nobody.
+    while updated.secrets.auth_token == previous {
+        updated.secrets.auth_token = generate_token();
+    }
+    persist_to_disk(&updated)?;
+    *cached = updated;
+    Ok(cached.secrets.auth_token.clone())
+}
+
 /// Compare a client-supplied token without leaking its length or contents through
 /// timing. Not a defence against a determined local attacker, but it costs nothing.
 pub fn token_matches(provided: &str) -> Result<bool, String> {
@@ -262,8 +433,7 @@ fn read_settings_from_disk() -> Result<Settings, String> {
         let content = fs::read_to_string(&settings_path)
             .map_err(|e| format!("Failed to read settings file: {}", e))?;
 
-        serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse settings JSON: {}", e))
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings JSON: {}", e))
     } else {
         Ok(Settings::default())
     }
@@ -319,7 +489,10 @@ mod tests {
 
         assert_eq!(settings.units.temperature_unit, "fahrenheit");
         assert!(!settings.display.show_location);
-        assert!(settings.display.show_weekday, "missing toggles default to shown");
+        assert!(
+            settings.display.show_weekday,
+            "missing toggles default to shown"
+        );
         assert_eq!(settings.photos.refresh_interval, 60);
         assert!(!settings.photos.enable_festive_queries);
         assert_eq!(settings.secrets.auth_token, "K7PMX2QD");
@@ -362,7 +535,9 @@ mod tests {
         settings.secrets.auth_token = "TOKEN123".to_string();
 
         let redacted = settings.redacted();
-        assert!(!serde_json::to_string(&redacted).unwrap().contains("TOKEN123"));
+        assert!(!serde_json::to_string(&redacted)
+            .unwrap()
+            .contains("TOKEN123"));
         assert!(redacted.get("secrets").is_none());
     }
 
@@ -376,6 +551,107 @@ mod tests {
 
         preserve_secrets(&mut incoming, &existing);
         assert_eq!(incoming.secrets.auth_token, "REALTOKEN");
+    }
+
+    #[test]
+    fn a_manual_location_needs_real_coordinates() {
+        let mut location = LocationSettings {
+            mode: "manual".into(),
+            name: "  Cluj-Napoca  ".into(),
+            latitude: Some(46.77),
+            longitude: Some(23.6),
+            country: Some("ro".into()),
+        };
+        location.validate();
+        assert_eq!(location.manual(), Some((46.77, 23.6)));
+        assert_eq!(location.name, "Cluj-Napoca");
+        assert_eq!(location.country.as_deref(), Some("RO"));
+
+        for (latitude, longitude) in [
+            (Some(91.0), Some(0.0)),
+            (Some(0.0), Some(f64::NAN)),
+            (None, Some(10.0)),
+        ] {
+            let mut location = LocationSettings {
+                mode: "manual".into(),
+                latitude,
+                longitude,
+                ..LocationSettings::default()
+            };
+            location.validate();
+            assert_eq!(location.mode, "auto", "{latitude:?}, {longitude:?}");
+            assert_eq!(location.manual(), None);
+        }
+
+        let mut location = LocationSettings {
+            mode: "gps".into(),
+            country: Some("ROU".into()),
+            ..LocationSettings::default()
+        };
+        location.validate();
+        assert_eq!(location.mode, "auto");
+        assert_eq!(location.country, None);
+    }
+
+    #[test]
+    fn launch_at_login_is_off_and_keeping_the_screen_on_is_on_by_default() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.system.launch_at_login);
+        assert!(settings.system.keep_screen_on);
+        assert_eq!(settings.location.mode, "auto");
+    }
+
+    #[test]
+    fn rotating_the_token_unpairs_the_old_one() {
+        let _guard = TOKEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let old = ensure_auth_token().unwrap();
+        let new = rotate_auth_token().unwrap();
+        assert_ne!(old, new);
+        assert!(!token_matches(&old).unwrap());
+        assert!(token_matches(&new).unwrap());
+    }
+
+    #[test]
+    fn tests_never_touch_the_real_settings() {
+        let path = get_settings_path().unwrap();
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{} is not a test directory",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn an_atomic_write_replaces_the_file_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("idleview-atomic-{:x}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_the_old_file_alone() {
+        let dir = std::env::temp_dir().join(format!("idleview-atomic-{:x}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        write_atomic(&path, b"old").unwrap();
+
+        // A directory where the temp file should go makes the write fail midway.
+        fs::create_dir(dir.join("settings.json.tmp")).unwrap();
+        assert!(write_atomic(&path, b"new").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

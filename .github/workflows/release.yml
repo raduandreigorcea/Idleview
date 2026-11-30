@@ -16,29 +16,9 @@ permissions:
   contents: write
 
 jobs:
-  # Everything that runs without a GUI toolchain. A release never ships red.
+  # The same suites as every pull request (ci.yml). A release never ships red.
   test:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          # The photo Worker runs idleview-core as WebAssembly; its tests build it.
-          targets: wasm32-unknown-unknown
-      - name: Core logic (Rust)
-        run: cargo test --manifest-path core/Cargo.toml
-      - name: Screen page, photo proxy and control panel (JS)
-        run: |
-          npm ci
-          npm --prefix web ci
-          npm --prefix proxy ci
-          npm --prefix idleview-control ci
-          npm test
+    uses: ./.github/workflows/ci.yml
 
   build:
     needs: test
@@ -115,6 +95,11 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update bundles, so an installed Idleview accepts only updates made
+          # with this key (the public half is in tauri.conf.json). Without these secrets
+          # the build fails rather than ship updates nothing can verify.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Idleview ${{ github.ref_name }}'
@@ -122,3 +107,5 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+          # latest.json points Windows at the NSIS installer, which updates in place.
+          updaterJsonPreferNsis: true

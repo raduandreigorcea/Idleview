@@ -186,7 +186,9 @@ export async function handleView(request, env, ctx, cf = request.cf || {}) {
   const located = Number.isFinite(latitude) && Number.isFinite(longitude)
 
   const weather = located ? await cachedWeather(latitude, longitude, ctx).catch(() => null) : null
-  const query = core.photoQuery({ now, weather })
+  // The hemisphere turns the seasons around; the country picks Easter's date.
+  const region = { latitude: located ? latitude : null, country: cf.country || null }
+  const query = core.photoQuery({ now, weather, ...region })
 
   let photo = null
   let downloadLocation = ''
@@ -205,6 +207,8 @@ export async function handleView(request, env, ctx, cf = request.cf || {}) {
   const view = core.view({
     now,
     units: unitsFor(cf.country),
+    // The screen speaks the visitor's language when it can (idleview-core decides).
+    accept_language: request.headers.get('Accept-Language') || null,
     location: cf.city || null,
     weather,
     photo

@@ -8,7 +8,7 @@
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 
-use crate::{Photo, Units, Visibility, Weather};
+use crate::{Photo, Region, Units, Visibility, Weather};
 
 #[derive(Deserialize)]
 struct Request {
@@ -22,6 +22,15 @@ struct Request {
     weather: Option<Weather>,
     #[serde(default)]
     photo: Option<Photo>,
+    /// Where the viewer is: the hemisphere sets the season, the country Easter's date.
+    #[serde(default)]
+    latitude: Option<f64>,
+    /// ISO 3166-1 alpha-2, e.g. "RO".
+    #[serde(default)]
+    country: Option<String>,
+    /// The browser's `Accept-Language` header: picks the language when given.
+    #[serde(default)]
+    accept_language: Option<String>,
 }
 
 /// Reserve `len` bytes for the caller to write a request into.
@@ -50,7 +59,13 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn photo_query(ptr: *mut u8, len: usize) -> u64 {
     respond(ptr, len, |request| {
-        serde_json::to_string(&crate::photo_query(request.now, request.weather.as_ref(), true))
+        let region = Region::new(request.latitude, request.country.as_deref());
+        serde_json::to_string(&crate::photo_query(
+            request.now,
+            request.weather.as_ref(),
+            true,
+            region,
+        ))
     })
 }
 
@@ -62,6 +77,9 @@ pub unsafe extern "C" fn photo_query(ptr: *mut u8, len: usize) -> u64 {
 pub unsafe extern "C" fn view(ptr: *mut u8, len: usize) -> u64 {
     respond(ptr, len, |request| {
         let mut units = request.units.clone();
+        if let Some(header) = &request.accept_language {
+            units.language = crate::i18n::Language::from_accept_language(header).to_string();
+        }
         units.validate();
         serde_json::to_string(&crate::view(
             request.now,

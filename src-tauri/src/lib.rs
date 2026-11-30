@@ -5,9 +5,10 @@ pub mod http_server;
 pub mod library;
 pub mod photos;
 pub mod settings_manager;
+pub mod system;
 
 use serde::Serialize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Port the control-panel HTTP server listens on.
 pub const HTTP_PORT: u16 = 8737;
@@ -27,6 +28,8 @@ pub struct ServerInfo {
     /// A QR code of `url` with the token in its fragment, as an SVG data URL: scanning
     /// it opens the panel already paired.
     pub qr: String,
+    /// Why the control panel cannot be reached, when it cannot (the port is taken, say).
+    pub error: Option<String>,
 }
 
 /// The panel address with the token after `#`. A fragment is never sent to a server,
@@ -53,11 +56,10 @@ fn qr_data_url(text: &str) -> Result<String, String> {
 /// What the dashboard needs to show a pairing card: where the control panel lives
 /// and the token required to change anything through it.
 #[tauri::command]
-fn get_server_info() -> Result<ServerInfo, String> {
+fn get_server_info(server: tauri::State<'_, http_server::ServerStatus>) -> Result<ServerInfo, String> {
     let token = settings_manager::ensure_auth_token()?;
     // The LAN address: 127.0.0.1 is useless to the phone being paired.
-    let ips = http_server::get_local_ips();
-    let ip = ips.iter().find(|ip| *ip != "127.0.0.1").unwrap_or(&ips[0]);
+    let ip = http_server::lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
     let url = format!("http://{ip}:{HTTP_PORT}");
 
     Ok(ServerInfo {
@@ -65,7 +67,15 @@ fn get_server_info() -> Result<ServerInfo, String> {
         qr: qr_data_url(&pairing_url(&url, &token))?,
         token,
         url,
+        error: server.error(),
     })
+}
+
+/// Replace the token from the screen itself, for when no paired device is to hand (the
+/// phone that was paired is lost). Every device has to pair again.
+#[tauri::command]
+fn rotate_token() -> Result<(), String> {
+    settings_manager::rotate_auth_token().map(|_| ())
 }
 
 
@@ -77,8 +87,18 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(|app| {
             let handle = app.handle().clone();
+
+            // Launch at login and keeping the screen on, as the settings say.
+            let system = system::System::start(&handle);
+            system.apply(&handle, &settings_manager::read_settings().unwrap_or_default().system);
+            app.manage(system.clone());
 
             // The webview may read the user's own photos from disk, and nothing else.
             if let Ok(dir) = library::dir() {
@@ -91,15 +111,22 @@ pub fn run() {
             let dashboard = dashboard::start(handle.clone(), photos.clone());
             app.manage(dashboard.clone());
 
+            let server = http_server::ServerStatus::default();
+            app.manage(server.clone());
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = http_server::start_server(HTTP_PORT, handle, photos, dashboard).await {
+                let result =
+                    http_server::start_server(HTTP_PORT, handle.clone(), photos, dashboard, system).await;
+                if let Err(e) = result {
                     eprintln!("HTTP server error: {}", e);
+                    // Tell the screen, which shows it on the pairing card.
+                    server.failed(e.to_string());
+                    let _ = handle.emit("pairing-changed", ());
                 }
             });
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_view, get_server_info])
+        .invoke_handler(tauri::generate_handler![get_view, get_server_info, rotate_token])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

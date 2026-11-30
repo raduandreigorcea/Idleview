@@ -20,6 +20,11 @@ pub const MAX_UPLOAD_BYTES: usize = 30 * 1024 * 1024;
 const MAX_EDGE: u32 = 2560;
 const THUMB_EDGE: u32 = 400;
 const QUALITY: u8 = 85;
+/// The most pixels an upload may have: a 48 MP phone photo fits, a crafted 20000x20000
+/// PNG does not. Checked from the file's header, before anything is decoded.
+pub const MAX_PIXELS: u64 = 50_000_000;
+/// The most memory one decode may take. A Raspberry Pi may have 1 GB in all.
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn dir() -> Result<PathBuf, String> {
     Ok(settings_manager::get_settings_path()?.with_file_name("photos"))
@@ -65,6 +70,8 @@ pub fn pick(current: Option<&str>) -> Option<String> {
 #[derive(Debug, PartialEq)]
 pub enum AddError {
     NotAnImage,
+    /// More pixels than `MAX_PIXELS`, or more memory to decode than this machine spares.
+    TooLarge,
     Full,
     Storage(String),
 }
@@ -99,7 +106,7 @@ fn add_in(dir: &Path, bytes: &[u8]) -> Result<String, AddError> {
         return Err(AddError::Full);
     }
 
-    let photo = decode_upright(bytes).ok_or(AddError::NotAnImage)?;
+    let photo = decode_upright(bytes)?;
     let photo = if photo.width().max(photo.height()) > MAX_EDGE {
         photo.resize(MAX_EDGE, MAX_EDGE, FilterType::Triangle)
     } else {
@@ -133,23 +140,44 @@ fn remove_in(dir: &Path, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Decode only the formats compiled in (JPEG, PNG, WebP) and apply EXIF rotation.
-fn decode_upright(bytes: &[u8]) -> Option<DynamicImage> {
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
+/// Decode only the formats compiled in (JPEG, PNG, WebP) and apply EXIF rotation, within
+/// the size and memory limits above.
+fn decode_upright(bytes: &[u8]) -> Result<DynamicImage, AddError> {
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder.orientation().ok()?;
-    let mut photo = DynamicImage::from_decoder(decoder).ok()?;
+        .map_err(|_| AddError::NotAnImage)?;
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+
+    // The header says how big the picture is; refuse before paying to decode it.
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(AddError::TooLarge);
+    }
+
+    let orientation = decoder.orientation().map_err(|_| AddError::NotAnImage)?;
+    let mut photo = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     photo.apply_orientation(orientation);
-    Some(photo)
+    Ok(photo)
 }
 
+fn decode_error(error: image::ImageError) -> AddError {
+    match error {
+        image::ImageError::Limits(_) => AddError::TooLarge,
+        _ => AddError::NotAnImage,
+    }
+}
+
+/// Encoded in memory and written atomically, so a power cut mid-write never leaves a
+/// truncated `<id>.jpg` that `list` would offer to the screen.
 fn write_jpeg(photo: &DynamicImage, path: &Path) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), QUALITY);
-    photo.to_rgb8().write_with_encoder(encoder).map_err(|e| e.to_string())
+    let mut bytes = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, QUALITY);
+    photo.to_rgb8().write_with_encoder(encoder).map_err(|e| e.to_string())?;
+    settings_manager::write_atomic(path, &bytes)
 }
 
 #[cfg(test)]
@@ -194,6 +222,27 @@ mod tests {
         let dir = temp_dir();
         assert_eq!(add_in(&dir, b"not an image"), Err(AddError::NotAnImage));
         assert_eq!(add_in(&dir, b"<svg xmlns='http://www.w3.org/2000/svg'/>"), Err(AddError::NotAnImage));
+        assert!(list_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_picture_with_too_many_pixels_is_refused_before_decoding() {
+        let dir = temp_dir();
+        // 10000 x 6000 = 60 MP, over the limit. A blank PNG compresses to almost nothing,
+        // which is exactly the decompression-bomb shape: small upload, huge decode.
+        let mut bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        image::ImageEncoder::write_image(
+            encoder,
+            &vec![0u8; 10_000 * 6_000],
+            10_000,
+            6_000,
+            image::ExtendedColorType::L8,
+        )
+        .unwrap();
+        assert!(bytes.len() < MAX_UPLOAD_BYTES);
+        assert_eq!(add_in(&dir, &bytes), Err(AddError::TooLarge));
         assert!(list_in(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

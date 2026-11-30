@@ -1,6 +1,6 @@
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response, sse::{Event, KeepAlive, Sse}},
     routing::{get, post},
@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::convert::Infallible;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tower::ServiceBuilder;
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer};
 use tracing::{info, error};
@@ -22,6 +22,7 @@ use async_stream::stream;
 use crate::dashboard::Dashboard;
 use crate::library::{self, AddError};
 use crate::settings_manager::{self, Settings};
+use crate::system::{self, System};
 use idleview_core::Photo;
 
 /// Header carrying the shared token that authorises a write.
@@ -96,8 +97,31 @@ impl Default for PhotoChannel {
 /// Application state shared across handlers
 #[derive(Clone)]
 pub struct AppState {
+    pub app: tauri::AppHandle,
     pub dashboard: Dashboard,
     pub photos: PhotoChannel,
+    pub system: System,
+    /// For the place search, which asks Open-Meteo's geocoder.
+    pub http: reqwest::Client,
+}
+
+/// Whether the control panel's server is up, for the screen's pairing card: a phone
+/// cannot reach a panel that never started (say, the port is taken), and the screen
+/// should say so rather than show an address that leads nowhere.
+#[derive(Clone, Default)]
+pub struct ServerStatus(Arc<Mutex<Option<String>>>);
+
+impl ServerStatus {
+    pub fn failed(&self, reason: String) {
+        if let Ok(mut error) = self.0.lock() {
+            *error = Some(reason);
+        }
+    }
+
+    /// Why the server is not running, if it is not.
+    pub fn error(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|error| error.clone())
+    }
 }
 
 /// An error with the status it should be reported as. Defaults to 500 so an
@@ -145,8 +169,10 @@ where
 /// means anything else on that network can reach it too. CORS does not help here:
 /// it is a browser policy, not access control, and does nothing about `curl`.
 ///
-/// EVERY mutating handler must call this first. Reads are deliberately open - they
-/// expose nothing the screen is not already displaying to the room.
+/// EVERY mutating handler must call this first, and so must every read of anything
+/// the room cannot already see on the screen - the settings hold the home's location.
+/// What stays open (the current photo, the health check) is on the screen anyway, so
+/// a page reaching this server by DNS rebinding learns nothing from it.
 fn authorize(headers: &HeaderMap) -> Result<(), AppError> {
     let provided = headers
         .get(TOKEN_HEADER)
@@ -170,21 +196,24 @@ fn client_id(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Announce a settings change to everyone listening: the dashboard, which re-renders,
-/// and any browser control panels via SSE. Every mutating handler must call
-/// it - a handler that skips it leaves other open panels stale.
+/// the machine (launch at login, keeping the screen on), and any browser control panels
+/// via SSE. Every mutating handler must call it - a handler that skips it leaves other
+/// open panels stale.
 ///
-/// The payload is the redacted view. Secrets must never reach an SSE subscriber.
+/// The event carries no settings: the stream is open to anyone on the network, so a
+/// panel that hears it re-reads them with its token.
 fn notify_settings_changed(state: &AppState, settings: &Settings, origin: Option<String>) {
     state.dashboard.wake();
+    state.system.apply(&state.app, &settings.system);
     state.photos.broadcast(&json!({
         "type": "settings-updated",
-        "settings": settings.redacted(),
         "origin": origin,
     }));
 }
 
 /// GET /api/settings - current settings, minus anything secret
-async fn get_settings() -> Result<Json<serde_json::Value>, AppError> {
+async fn get_settings(headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    authorize(&headers)?;
     settings_manager::read_settings()
         .map(|settings| Json(settings.redacted()))
         .map_err(|e| {
@@ -234,6 +263,140 @@ async fn reset_settings(
 async fn auth_check(headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
     authorize(&headers)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/auth/rotate - replace the token, unpairing every other device. The panel
+/// that asked gets the new one back and stays paired.
+async fn rotate_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    authorize(&headers)?;
+    let token = settings_manager::rotate_auth_token().map_err(AppError::internal)?;
+    info!("Control token replaced; other devices must pair again");
+    // The screen shows the new token (and its QR code) for the next pairing.
+    let _ = state.app.emit("pairing-changed", ());
+    Ok(Json(json!({ "token": token })))
+}
+
+/// GET /api/status - the running version, a newer release if there is one, and where
+/// the screen thinks it is (so the panel can show what automatic location found).
+async fn status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    authorize(&headers)?;
+    Ok(Json(json!({
+        "version": state.system.version(),
+        "update": state.system.update(),
+        "launch_at_login_supported": system::LAUNCH_AT_LOGIN_SUPPORTED,
+        "can_install_update": system::CAN_INSTALL_UPDATES,
+        "location": state.dashboard.latest().and_then(|view| view.location),
+    })))
+}
+
+/// POST /api/update/install - install the newer release and restart. Answers at once;
+/// the stages arrive over SSE as `update-progress` events, and a failure as one with
+/// `stage: "failed"`. The screen goes away while the installer runs.
+async fn install_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, AppError> {
+    authorize(&headers)?;
+    if !system::CAN_INSTALL_UPDATES {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "This copy cannot update itself. Install the new release from its page.",
+        ));
+    }
+    if !state.system.begin_install() {
+        return Err(AppError::new(StatusCode::CONFLICT, "An update is already being installed"));
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let photos = state.photos.clone();
+        let report = |stage: &str| photos.broadcast(&json!({ "type": "update-progress", "stage": stage }));
+        if let Err(e) = system::install_update(&state.app, report).await {
+            error!("Update failed: {}", e);
+            state.system.end_install();
+            state.photos.broadcast(&json!({ "type": "update-progress", "stage": "failed", "error": e }));
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(serde::Deserialize)]
+struct PlaceQuery {
+    name: String,
+}
+
+/// A place the user can pick as the screen's location.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct Place {
+    name: String,
+    /// Region and country, to tell apart places with the same name.
+    detail: String,
+    latitude: f64,
+    longitude: f64,
+    country: Option<String>,
+}
+
+/// GET /api/places?name=... - places matching a name, from Open-Meteo's geocoder (the
+/// same service as the weather; free, no key). Names come back in the screen's language.
+async fn search_places(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PlaceQuery>,
+) -> Result<Json<Vec<Place>>, AppError> {
+    authorize(&headers)?;
+    let name = query.name.trim();
+    if name.chars().count() < 2 {
+        return Ok(Json(Vec::new()));
+    }
+    let name: String = name.chars().take(100).collect();
+    let language = settings_manager::read_settings().map(|s| s.units.language).unwrap_or_else(|_| "en".into());
+
+    let body: serde_json::Value = state
+        .http
+        .get("https://geocoding-api.open-meteo.com/v1/search")
+        .query(&[("name", name.as_str()), ("count", "8"), ("language", language.as_str()), ("format", "json")])
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, format!("The place search is unavailable: {e}")))?
+        .json()
+        .await
+        .map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, format!("The place search sent nonsense: {e}")))?;
+
+    Ok(Json(parse_places(&body)))
+}
+
+/// Open-Meteo answers `{"results": [...]}`, or no `results` at all when nothing matches.
+fn parse_places(body: &serde_json::Value) -> Vec<Place> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    };
+    body.get("results")
+        .and_then(|results| results.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|result| {
+            let latitude = result.get("latitude")?.as_f64()?;
+            let longitude = result.get("longitude")?.as_f64()?;
+            let detail = [text(result, "admin1"), text(result, "country")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(Place {
+                name: text(result, "name")?,
+                detail,
+                latitude,
+                longitude,
+                country: text(result, "country_code").map(|code| code.to_ascii_uppercase()),
+            })
+        })
+        .collect()
 }
 
 /// Health check endpoint
@@ -287,6 +450,10 @@ async fn upload_photo(
         .map_err(|e| AppError::internal(e.to_string()))?
         .map_err(|e| match e {
             AddError::NotAnImage => AppError::new(StatusCode::BAD_REQUEST, "That file is not a JPEG, PNG or WebP image"),
+            AddError::TooLarge => AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("That picture is too big ({} megapixels at most)", library::MAX_PIXELS / 1_000_000),
+            ),
             AddError::Full => AppError::new(
                 StatusCode::CONFLICT,
                 format!("The library is full ({} photos). Remove some first.", library::MAX_PHOTOS),
@@ -377,6 +544,10 @@ fn create_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/photos/:id", axum::routing::delete(delete_photo))
         .route("/photos/:id/thumb", get(photo_thumb))
         .route("/auth/check", get(auth_check))
+        .route("/auth/rotate", post(rotate_token))
+        .route("/status", get(status))
+        .route("/update/install", post(install_update))
+        .route("/places", get(search_places))
         .route("/events", get(events_stream))
         .route("/health", get(health_check));
 
@@ -406,15 +577,46 @@ fn create_router(state: AppState, static_dir: PathBuf) -> Router {
         .with_state(state)
 }
 
-/// Local IP addresses the control panel can be reached on.
-pub fn get_local_ips() -> Vec<String> {
-    let mut ips = vec!["127.0.0.1".to_string()];
+/// The address a phone on the same network should use to reach the panel: the
+/// interface the default route uses, unless that is a VPN or virtual adapter, in which
+/// case the first private (LAN) address on a physical-looking interface.
+pub fn lan_ip() -> Option<String> {
+    let interfaces = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    let default = local_ip_address::local_ip().ok();
+    pick_lan_ip(default, &interfaces).map(|ip| ip.to_string())
+}
 
-    if let Ok(local_ip) = local_ip_address::local_ip() {
-        ips.push(local_ip.to_string());
+/// Interface names that are VPNs, containers or VMs: a phone cannot reach those.
+fn is_virtual_interface(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vethernet", "hyper-v", "virtualbox", "vmware",
+     "tun", "tap", "wg", "utun", "zt", "tailscale", "zerotier", "nordlynx", "wireguard", "openvpn"]
+        .iter()
+        // Short markers only as a prefix ("tun0"), so "tap" cannot match inside a word;
+        // long ones anywhere, for Windows' descriptive names ("vEthernet (WSL)").
+        .any(|marker| name.starts_with(marker) || (marker.len() > 4 && name.contains(marker)))
+}
+
+/// The usual home-network ranges (RFC 1918).
+fn is_lan(ip: &std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V4(v4) if v4.is_private())
+}
+
+fn pick_lan_ip(default: Option<std::net::IpAddr>, interfaces: &[(String, std::net::IpAddr)]) -> Option<std::net::IpAddr> {
+    let usable = |name: &str, ip: &std::net::IpAddr| is_lan(ip) && !is_virtual_interface(name);
+    let default_is_usable = default.is_some_and(|ip| {
+        interfaces.iter().any(|(name, candidate)| *candidate == ip && usable(name, candidate))
+            // An address the interface list does not name: trust the routing table.
+            || (is_lan(&ip) && !interfaces.iter().any(|(_, candidate)| *candidate == ip))
+    });
+    if default_is_usable {
+        return default;
     }
-
-    ips
+    interfaces
+        .iter()
+        .find(|(name, ip)| usable(name, ip))
+        .map(|(_, ip)| *ip)
+        .or(default.filter(|ip| !ip.is_loopback()))
 }
 
 /// Start the HTTP server. `photos` is shared with the dashboard, which publishes each
@@ -424,6 +626,7 @@ pub async fn start_server(
     app_handle: tauri::AppHandle,
     photos: PhotoChannel,
     dashboard: Dashboard,
+    system: System,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // try_init, not init: init panics if a subscriber is already installed, which
     // would take down the whole app over a logging detail.
@@ -434,11 +637,17 @@ pub async fn start_server(
         )
         .try_init();
 
-    // Mint the control token before anything can be asked to authorise against it.
-    let token = settings_manager::ensure_auth_token()
+    // Mint the control token before anything can be asked to authorise against it. It
+    // is not logged: logs end up in places (journald, bug reports) the room's screen
+    // does not, and the screen is where pairing happens.
+    settings_manager::ensure_auth_token()
         .map_err(|e| format!("Failed to prepare the control token: {}", e))?;
 
-    let state = AppState { dashboard, photos };
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_default();
+    let state = AppState { app: app_handle.clone(), dashboard, photos, system, http };
 
     let static_dir = if cfg!(debug_assertions) {
         PathBuf::from("idleview-control")
@@ -452,16 +661,15 @@ pub async fn start_server(
 
     let app = create_router(state, static_dir);
 
-    // 0.0.0.0 so a phone on the same network can reach the panel. Writes require the
-    // token above; reads are open.
+    // 0.0.0.0 so a phone on the same network can reach the panel. Everything but the
+    // current photo and the health check requires the token above.
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
 
     info!("Idleview HTTP server starting");
-    info!("Control panel:");
-    for ip in get_local_ips() {
-        info!("   http://{}:{}", ip, port);
+    info!("Control panel: http://127.0.0.1:{}", port);
+    if let Some(ip) = lan_ip() {
+        info!("Control panel on the network: http://{}:{}", ip, port);
     }
-    info!("Control token (needed to change settings): {}", token);
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -539,10 +747,57 @@ mod tests {
 
     #[test]
     fn a_request_with_the_real_token_is_allowed() {
+        let _guard = settings_manager::TOKEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let token = settings_manager::ensure_auth_token().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(TOKEN_HEADER, HeaderValue::from_str(&token).unwrap());
         assert!(authorize(&headers).is_ok());
+    }
+
+    #[test]
+    fn places_are_read_from_the_geocoder_and_nothing_found_is_empty() {
+        let body = json!({ "results": [
+            { "name": "Cluj-Napoca", "latitude": 46.76667, "longitude": 23.6, "country_code": "ro",
+              "country": "România", "admin1": "Județul Cluj" },
+            { "name": "Nowhere", "latitude": "bad", "longitude": 1.0 },
+            { "name": "Paris", "latitude": 48.85, "longitude": 2.35, "country": "France" }
+        ]});
+        let places = parse_places(&body);
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[0], Place {
+            name: "Cluj-Napoca".into(),
+            detail: "Județul Cluj, România".into(),
+            latitude: 46.76667,
+            longitude: 23.6,
+            country: Some("RO".into()),
+        });
+        assert_eq!((places[1].detail.as_str(), places[1].country.as_deref()), ("France", None));
+
+        assert!(parse_places(&json!({ "generationtime_ms": 0.08 })).is_empty());
+    }
+
+    #[test]
+    fn the_pairing_address_avoids_vpns_and_virtual_adapters() {
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
+        let interfaces = vec![
+            ("lo".to_string(), ip("127.0.0.1")),
+            ("docker0".to_string(), ip("172.17.0.1")),
+            ("wlan0".to_string(), ip("192.168.1.130")),
+            ("tun0".to_string(), ip("10.8.0.2")),
+        ];
+        // The default route is the Wi-Fi: use it.
+        assert_eq!(pick_lan_ip(Some(ip("192.168.1.130")), &interfaces), Some(ip("192.168.1.130")));
+        // The default route goes through the VPN: the Wi-Fi is still where the phone is.
+        assert_eq!(pick_lan_ip(Some(ip("10.8.0.2")), &interfaces), Some(ip("192.168.1.130")));
+        // Windows names its adapters in words.
+        let windows = vec![
+            ("vEthernet (WSL)".to_string(), ip("172.20.240.1")),
+            ("Wi-Fi".to_string(), ip("192.168.0.42")),
+        ];
+        assert_eq!(pick_lan_ip(Some(ip("172.20.240.1")), &windows), Some(ip("192.168.0.42")));
+        // Nothing private at all: whatever the routing table says beats nothing.
+        assert_eq!(pick_lan_ip(Some(ip("100.64.0.5")), &[]), Some(ip("100.64.0.5")));
+        assert_eq!(pick_lan_ip(None, &[]), None);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Everything the screen does, except drawing.
 //!
-//! One task owns the schedule: location once, weather every 15 minutes (5 while rain or
-//! snow is starting or stopping), a photo every `refresh_interval` (from Unsplash via
-//! the proxy, or from the user's own library), and a clock tick on each minute. Whenever the result would look different it emits a finished
+//! One task owns the schedule: the location (the user's chosen place, or IP geolocation
+//! every few hours), weather every 15 minutes (5 while rain or snow is starting or
+//! stopping), a photo every `refresh_interval` (from Unsplash via the proxy, or from the
+//! user's own library), and a clock tick on each minute. Failed fetches back off. Whenever the result would look different it emits a finished
 //! `idleview_core::View` as the `view` event. The webview only places text.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDateTime, Timelike, Utc};
-use idleview_core::{Photo, Precip, View, Weather};
+use idleview_core::{Photo, Precip, Region, View, Weather};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
@@ -21,6 +22,10 @@ use crate::{library, photos};
 
 const WEATHER_EVERY: Duration = Duration::from_secs(15 * 60);
 const WEATHER_WHILE_CHANGING: Duration = Duration::from_secs(5 * 60);
+/// IP geolocation is re-asked now and then: a laptop moves, an ISP reassigns addresses.
+const LOCATION_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// The longest wait between retries of a failing weather or location service.
+const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 /// After a failed photo fetch. The minute tick would otherwise hammer a proxy that is
 /// most likely failing because it is over quota.
 const PHOTO_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -63,10 +68,45 @@ pub fn start(app: AppHandle, photo_channel: PhotoChannel) -> Dashboard {
     Dashboard { wake, latest, next_photo }
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct Location {
     latitude: f64,
     longitude: f64,
     label: String,
+    /// ISO 3166-1 alpha-2, when known.
+    country: Option<String>,
+    /// Picked by the user, rather than found from the IP address.
+    manual: bool,
+}
+
+impl Location {
+    /// The user's chosen place, if the settings hold one.
+    fn from_settings(settings: &Settings) -> Option<Self> {
+        let (latitude, longitude) = settings.location.manual()?;
+        let name = settings.location.name.trim();
+        Some(Self {
+            latitude,
+            longitude,
+            label: if name.is_empty() { coordinates(latitude, longitude) } else { name.to_string() },
+            country: settings.location.country.clone(),
+            manual: true,
+        })
+    }
+
+    /// Far enough from `other` that its weather no longer applies (about a kilometre).
+    fn moved_from(&self, other: &Location) -> bool {
+        (self.latitude - other.latitude).abs() > 0.01 || (self.longitude - other.longitude).abs() > 0.01
+    }
+}
+
+fn coordinates(latitude: f64, longitude: f64) -> String {
+    format!("{:.2}°, {:.2}°", latitude, longitude)
+}
+
+/// 1, 2, 4, 8 minutes... up to `RETRY_MAX`, after `failures` failures in a row.
+fn backoff(failures: u32) -> Duration {
+    let minutes = 1u64 << failures.saturating_sub(1).min(4);
+    Duration::from_secs(minutes * 60).min(RETRY_MAX)
 }
 
 /// A photo on screen, persisted so a restart shows it immediately instead of a blank
@@ -101,8 +141,11 @@ impl Shown {
 struct State {
     client: reqwest::Client,
     location: Option<Location>,
+    location_due: Instant,
+    location_failures: u32,
     weather: Option<Weather>,
     weather_due: Instant,
+    weather_failures: u32,
     precip: Option<Precip>,
     shown: Shown,
     /// The source the control panel was last told about.
@@ -125,8 +168,11 @@ async fn run(
             .build()
             .unwrap_or_default(),
         location: None,
+        location_due: Instant::now(),
+        location_failures: 0,
         weather: None,
         weather_due: Instant::now(),
+        weather_failures: 0,
         precip: None,
         shown: load_shown(),
         announced_local: None,
@@ -151,30 +197,84 @@ async fn run(
 }
 
 impl State {
-    async fn update(&mut self, app: &AppHandle, photo_channel: &PhotoChannel, settings: &Settings) {
-        if self.location.is_none() {
-            match fetch_location(&self.client).await {
-                Ok(location) => self.location = Some(location),
-                Err(e) => eprintln!("Location unavailable, retrying next minute: {}", e),
-            }
+    /// Where the screen is: the user's chosen place, or else IP geolocation, re-asked
+    /// every few hours and backed off while the service fails.
+    async fn update_location(&mut self, settings: &Settings) {
+        if let Some(chosen) = Location::from_settings(settings) {
+            self.set_location(chosen);
+            return;
         }
 
-        if let Some(location) = &self.location {
-            if Instant::now() >= self.weather_due {
-                match fetch_weather(&self.client, location).await {
-                    Ok(weather) => {
-                        let precip = idleview_core::precip(&weather);
-                        let changing = self.precip.is_some_and(|last| last != precip);
-                        self.precip = Some(precip);
-                        self.weather = Some(weather);
-                        self.weather_due = Instant::now()
-                            + if changing { WEATHER_WHILE_CHANGING } else { WEATHER_EVERY };
-                    }
-                    // weather_due stays in the past, so the next minute tick retries.
-                    Err(e) => eprintln!("Weather unavailable, retrying next minute: {}", e),
-                }
+        // Back to automatic: forget the chosen place and look ourselves up now.
+        if self.location.as_ref().is_some_and(|location| location.manual) {
+            self.location = None;
+            self.location_due = Instant::now();
+        }
+        if Instant::now() < self.location_due {
+            return;
+        }
+
+        match fetch_location(&self.client).await {
+            Ok(found) => {
+                self.location_failures = 0;
+                self.location_due = Instant::now() + LOCATION_EVERY;
+                self.set_location(found);
+            }
+            Err(e) => {
+                self.location_failures += 1;
+                let wait = backoff(self.location_failures);
+                self.location_due = Instant::now() + wait;
+                eprintln!("Location unavailable, retrying in {} min: {}", wait.as_secs() / 60, e);
             }
         }
+    }
+
+    /// A new place drops the old place's weather and fetches its own straight away.
+    fn set_location(&mut self, location: Location) {
+        let moved = self.location.as_ref().is_none_or(|old| location.moved_from(old));
+        if moved {
+            self.weather = None;
+            self.precip = None;
+            self.weather_due = Instant::now();
+            self.weather_failures = 0;
+        }
+        self.location = Some(location);
+    }
+
+    async fn update_weather(&mut self) {
+        let Some(location) = &self.location else { return };
+        if Instant::now() < self.weather_due {
+            return;
+        }
+        match fetch_weather(&self.client, location).await {
+            Ok(weather) => {
+                let precip = idleview_core::precip(&weather);
+                let changing = self.precip.is_some_and(|last| last != precip);
+                self.precip = Some(precip);
+                self.weather = Some(weather);
+                self.weather_failures = 0;
+                self.weather_due = Instant::now() + if changing { WEATHER_WHILE_CHANGING } else { WEATHER_EVERY };
+            }
+            Err(e) => {
+                // The last weather stays on screen while the service is down.
+                self.weather_failures += 1;
+                let wait = backoff(self.weather_failures);
+                self.weather_due = Instant::now() + wait;
+                eprintln!("Weather unavailable, retrying in {} min: {}", wait.as_secs() / 60, e);
+            }
+        }
+    }
+
+    fn region(&self) -> Region {
+        Region::new(
+            self.location.as_ref().map(|location| location.latitude),
+            self.location.as_ref().and_then(|location| location.country.as_deref()),
+        )
+    }
+
+    async fn update(&mut self, app: &AppHandle, photo_channel: &PhotoChannel, settings: &Settings) {
+        self.update_location(settings).await;
+        self.update_weather().await;
 
         let local = settings.photos.local();
 
@@ -237,6 +337,7 @@ impl State {
             local_now(),
             self.weather.as_ref(),
             settings.photos.enable_festive_queries,
+            self.region(),
         );
         let (width, height) = screen_size(app);
 
@@ -338,30 +439,43 @@ fn screen_size(app: &AppHandle) -> (u32, u32) {
         .unwrap_or((1920, 1080))
 }
 
+/// Rough location from the public IP address, over HTTPS (GeoJS: free, no key).
 async fn fetch_location(client: &reqwest::Client) -> Result<Location, String> {
-    #[derive(Deserialize)]
-    struct IpApi {
-        lat: f64,
-        lon: f64,
-        city: Option<String>,
-    }
-
-    let data: IpApi = client
-        .get("http://ip-api.com/json/")
+    let body: serde_json::Value = client
+        .get("https://get.geojs.io/v1/ip/geo.json")
         .send()
         .await
+        .and_then(|response| response.error_for_status())
         .map_err(|e| e.to_string())?
         .json()
         .await
         .map_err(|e| e.to_string())?;
+    parse_geojs(&body)
+}
 
+/// GeoJS sends coordinates as strings ("44.4268"); a number is accepted too.
+fn parse_geojs(body: &serde_json::Value) -> Result<Location, String> {
+    let number = |key: &str| {
+        let value = body.get(key)?;
+        value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|v: &f64| v.is_finite())
+    };
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+
+    let (Some(latitude), Some(longitude)) = (number("latitude"), number("longitude")) else {
+        return Err("the geolocation service sent no coordinates".into());
+    };
     Ok(Location {
-        latitude: data.lat,
-        longitude: data.lon,
-        label: data
-            .city
-            .filter(|city| !city.trim().is_empty())
-            .unwrap_or_else(|| format!("{:.2}°, {:.2}°", data.lat, data.lon)),
+        latitude,
+        longitude,
+        label: text("city").unwrap_or_else(|| coordinates(latitude, longitude)),
+        country: text("country_code").map(|code| code.to_ascii_uppercase()),
+        manual: false,
     })
 }
 
@@ -454,7 +568,7 @@ fn save_shown(shown: &Shown) {
     }
     let result = serde_json::to_string(shown)
         .map_err(|e| e.to_string())
-        .and_then(|json| std::fs::write(&path, json).map_err(|e| e.to_string()));
+        .and_then(|json| settings_manager::write_atomic(&path, json.as_bytes()));
     if let Err(e) = result {
         eprintln!("Could not cache the photo (it is still shown): {}", e);
     }
@@ -487,6 +601,57 @@ mod tests {
 
         let round_trip = parse_shown(&serde_json::to_string(&shown).unwrap());
         assert!(round_trip.unsplash.is_some() && round_trip.local.is_some());
+    }
+
+    #[test]
+    fn geolocation_is_read_from_strings_or_numbers() {
+        let found = parse_geojs(&serde_json::json!({
+            "latitude": "44.4268", "longitude": "26.1025", "city": "Bucharest", "country_code": "ro"
+        }))
+        .unwrap();
+        assert_eq!((found.latitude, found.longitude), (44.4268, 26.1025));
+        assert_eq!(found.label, "Bucharest");
+        assert_eq!(found.country.as_deref(), Some("RO"));
+        assert!(!found.manual);
+
+        let found = parse_geojs(&serde_json::json!({ "latitude": -33.87, "longitude": 151.21, "city": "" })).unwrap();
+        assert_eq!(found.label, "-33.87°, 151.21°");
+        assert_eq!(found.country, None);
+
+        assert!(parse_geojs(&serde_json::json!({ "latitude": "nan", "longitude": "1" })).is_err());
+        assert!(parse_geojs(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn a_chosen_place_wins_over_geolocation() {
+        let mut settings = Settings::default();
+        assert!(Location::from_settings(&settings).is_none());
+
+        settings.location.mode = "manual".into();
+        settings.location.latitude = Some(46.77);
+        settings.location.longitude = Some(23.6);
+        settings.location.country = Some("RO".into());
+        let chosen = Location::from_settings(&settings).unwrap();
+        assert_eq!(chosen.label, "46.77°, 23.60°");
+        assert!(chosen.manual);
+
+        settings.location.name = "Cluj-Napoca".into();
+        assert_eq!(Location::from_settings(&settings).unwrap().label, "Cluj-Napoca");
+    }
+
+    #[test]
+    fn moving_more_than_a_kilometre_counts_as_moving() {
+        let here = parse_geojs(&serde_json::json!({ "latitude": 44.43, "longitude": 26.10 })).unwrap();
+        let nearby = parse_geojs(&serde_json::json!({ "latitude": 44.435, "longitude": 26.105 })).unwrap();
+        let elsewhere = parse_geojs(&serde_json::json!({ "latitude": 46.77, "longitude": 23.6 })).unwrap();
+        assert!(!nearby.moved_from(&here));
+        assert!(elsewhere.moved_from(&here));
+    }
+
+    #[test]
+    fn retries_back_off_to_a_ceiling() {
+        let minutes: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs() / 60).collect();
+        assert_eq!(minutes, vec![1, 2, 4, 8, 15, 15, 15]);
     }
 
     #[test]

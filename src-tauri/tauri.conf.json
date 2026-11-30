@@ -43,6 +43,18 @@
     ],
     "resources": [
       "idleview-control/**/*"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMzQTNCQzlBNDc3M0Q5M0EKUldRNjJYTkhtcnlqd3dKSUROcytWT1hjTXN1QlRweDV1Q1dHejRNbERxdnAzUHdEYnFGaHR6d0gK",
+      "endpoints": [
+        "https://github.com/raduandreigorcea/Idleview/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

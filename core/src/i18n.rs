@@ -242,7 +242,7 @@ impl Language {
 
     /// The fixed words around the figures.
     pub fn labels(self) -> Labels {
-        let [current_weather, sunrise, sunset, humidity, wind, clouds, locating, photo_by, on] =
+        let [current_weather, sunrise, sunset, humidity, wind, clouds, precipitation, locating, photo_by, on] =
             self.pick(
                 &[
                     "Current Weather",
@@ -251,6 +251,7 @@ impl Language {
                     "Humidity",
                     "Wind",
                     "Clouds",
+                    "Precip",
                     "Locating…",
                     "Photo by",
                     "on",
@@ -262,6 +263,7 @@ impl Language {
                     "Umiditate",
                     "Vânt",
                     "Nori",
+                    "Precipitații",
                     "Se localizează…",
                     "Fotografie de",
                     "pe",
@@ -273,6 +275,7 @@ impl Language {
                     "Luftfeuchte",
                     "Wind",
                     "Wolken",
+                    "Niederschlag",
                     "Standort wird ermittelt…",
                     "Foto von",
                     "auf",
@@ -284,6 +287,7 @@ impl Language {
                     "Humidité",
                     "Vent",
                     "Nuages",
+                    "Précip.",
                     "Localisation…",
                     "Photo de",
                     "sur",
@@ -295,6 +299,7 @@ impl Language {
                     "Humedad",
                     "Viento",
                     "Nubes",
+                    "Precip.",
                     "Localizando…",
                     "Foto de",
                     "en",
@@ -347,6 +352,7 @@ impl Language {
             humidity,
             wind,
             clouds,
+            precipitation,
             locating,
             photo_by,
             on,
@@ -405,6 +411,8 @@ pub struct Labels {
     pub humidity: String,
     pub wind: String,
     pub clouds: String,
+    /// The precipitation tile's heading.
+    pub precipitation: String,
     /// Shown in place of the location until it is known.
     pub locating: String,
     /// The photo credit reads "<photo_by> <author> <on> Unsplash".

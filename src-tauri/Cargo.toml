@@ -1,6 +1,6 @@
 [package]
 name = "idleview"
-version = "1.4.1"
+version = "1.4.2"
 description = "App for always-on screens"
 authors = ["radua"]
 edition = "2021"

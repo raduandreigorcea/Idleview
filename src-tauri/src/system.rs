@@ -1,22 +1,23 @@
 //! The app's footprint on the machine it runs on: starting with the computer, keeping
-//! the display awake, and noticing (and on Windows and macOS installing) a newer release.
+//! the display awake, and noticing and installing a newer release.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::settings_manager::SystemSettings;
 
 /// Where releases are published (see .github/workflows/release.yml).
-const RELEASES_API: &str = "https://api.github.com/repos/raduandreigorcea/Idleview/releases/latest";
-/// First check shortly after startup (the network may still be coming up), then daily.
+const RELEASES_PAGE: &str = "https://github.com/raduandreigorcea/Idleview/releases/tag/v";
+/// First check shortly after startup (the network may still be coming up), then every
+/// few hours, so the panel offers a release the same day it is published.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
-const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// A release newer than the one running.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,9 +45,7 @@ impl System {
             version: app.package_info().version.to_string(),
             installing: Arc::new(AtomicBool::new(false)),
         };
-        let found = system.update.clone();
-        let current = app.package_info().version.clone();
-        tauri::async_runtime::spawn(watch_for_updates(current, found));
+        tauri::async_runtime::spawn(watch_for_updates(app.clone(), system.update.clone()));
         system
     }
 
@@ -74,11 +73,10 @@ impl System {
     }
 }
 
-/// Whether this build can install an update itself. Releases sign their Windows and
-/// macOS installers for the updater; on Linux only an AppImage could be updated in
-/// place, and Idleview ships .deb and .rpm, so there the panel links to the release.
-pub const CAN_INSTALL_UPDATES: bool =
-    !cfg!(debug_assertions) && cfg!(any(target_os = "windows", target_os = "macos"));
+/// Whether this build can install an update itself: every release can (its installers
+/// are signed for the updater; on Linux the .deb or .rpm is installed through the
+/// system's password prompt). A development build would overwrite itself with a release.
+pub const CAN_INSTALL_UPDATES: bool = !cfg!(debug_assertions);
 
 /// Download the release named by latest.json, check its signature against the public
 /// key in tauri.conf.json, install it and restart. `report` hears each stage. Returns
@@ -157,21 +155,22 @@ fn keep_awake_thread() -> mpsc::Sender<bool> {
     sender
 }
 
-async fn watch_for_updates(current: semver::Version, found: Arc<Mutex<Option<Update>>>) {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        // GitHub's API refuses requests without a User-Agent.
-        .user_agent("Idleview-update-check")
-        .build()
-        .unwrap_or_default();
+/// Ask the release's latest.json (the same file an install reads) whether there is a
+/// newer version with an installer for this machine. The updater checks the version and
+/// platform; only its answer is kept.
+async fn watch_for_updates(app: AppHandle, found: Arc<Mutex<Option<Update>>>) {
+    use tauri_plugin_updater::UpdaterExt;
 
     tokio::time::sleep(FIRST_UPDATE_CHECK).await;
     loop {
-        match latest_release(&client).await {
-            Ok(release) => {
-                let newer = newer_release(&current, release);
+        let checked = match app.updater() {
+            Ok(updater) => updater.check().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match checked {
+            Ok(update) => {
                 if let Ok(mut slot) = found.lock() {
-                    *slot = newer;
+                    *slot = update.map(|update| announce(&update.version));
                 }
             }
             Err(e) => eprintln!("Update check failed: {}", e),
@@ -180,62 +179,26 @@ async fn watch_for_updates(current: semver::Version, found: Arc<Mutex<Option<Upd
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct Release {
-    tag_name: String,
-    html_url: String,
-}
-
-async fn latest_release(client: &reqwest::Client) -> Result<Release, String> {
-    client
-        .get(RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(|response| response.error_for_status())
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// The release, if it is newer than `current`. Tags are "v1.2.3"; one that is not a
-/// version is ignored rather than announced.
-fn newer_release(current: &semver::Version, release: Release) -> Option<Update> {
-    let tag = release.tag_name.trim();
-    let version = semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-    (version > *current).then(|| Update {
+/// The update as the panel shows it: the version, and its release page as a fallback.
+fn announce(version: &str) -> Update {
+    Update {
         version: version.to_string(),
-        url: release.html_url,
-    })
+        url: format!("{}{}", RELEASES_PAGE, version),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn release(tag: &str) -> Release {
-        Release {
-            tag_name: tag.into(),
-            html_url: "https://github.com/raduandreigorcea/Idleview/releases/tag/x".into(),
-        }
-    }
-
     #[test]
-    fn only_a_newer_version_is_an_update() {
-        let current = semver::Version::parse("1.2.3").unwrap();
+    fn an_update_links_to_its_release_page() {
         assert_eq!(
-            newer_release(&current, release("v1.3.0")).unwrap().version,
-            "1.3.0"
+            announce("1.5.0"),
+            Update {
+                version: "1.5.0".into(),
+                url: "https://github.com/raduandreigorcea/Idleview/releases/tag/v1.5.0".into(),
+            }
         );
-        assert_eq!(
-            newer_release(&current, release("1.2.10")).unwrap().version,
-            "1.2.10"
-        );
-        assert!(newer_release(&current, release("v1.2.3")).is_none());
-        assert!(newer_release(&current, release("v1.0.0")).is_none());
-        assert!(newer_release(&current, release("nightly")).is_none());
-        // A pre-release of the same version is older than the release itself.
-        assert!(newer_release(&current, release("v1.2.3-beta.1")).is_none());
     }
 }

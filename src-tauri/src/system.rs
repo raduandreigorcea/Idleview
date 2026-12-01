@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::json;
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::http_server::PhotoChannel;
 use crate::settings_manager::SystemSettings;
 
 /// Where releases are published (see .github/workflows/release.yml).
@@ -38,14 +40,19 @@ pub struct System {
 }
 
 impl System {
-    pub fn start(app: &AppHandle) -> Self {
+    /// `events` is where open panels hear of a newly found release.
+    pub fn start(app: &AppHandle, events: PhotoChannel) -> Self {
         let system = Self {
             keep_awake: keep_awake_thread(),
             update: Arc::new(Mutex::new(None)),
             version: app.package_info().version.to_string(),
             installing: Arc::new(AtomicBool::new(false)),
         };
-        tauri::async_runtime::spawn(watch_for_updates(app.clone(), system.update.clone()));
+        tauri::async_runtime::spawn(watch_for_updates(
+            app.clone(),
+            system.update.clone(),
+            events,
+        ));
         system
     }
 
@@ -157,8 +164,13 @@ fn keep_awake_thread() -> mpsc::Sender<bool> {
 
 /// Ask the release's latest.json (the same file an install reads) whether there is a
 /// newer version with an installer for this machine. The updater checks the version and
-/// platform; only its answer is kept.
-async fn watch_for_updates(app: AppHandle, found: Arc<Mutex<Option<Update>>>) {
+/// platform; only its answer is kept. A changed answer is broadcast, so a panel that is
+/// already open offers the release without being reloaded.
+async fn watch_for_updates(
+    app: AppHandle,
+    found: Arc<Mutex<Option<Update>>>,
+    events: PhotoChannel,
+) {
     use tauri_plugin_updater::UpdaterExt;
 
     tokio::time::sleep(FIRST_UPDATE_CHECK).await;
@@ -169,8 +181,16 @@ async fn watch_for_updates(app: AppHandle, found: Arc<Mutex<Option<Update>>>) {
         };
         match checked {
             Ok(update) => {
-                if let Ok(mut slot) = found.lock() {
-                    *slot = update.map(|update| announce(&update.version));
+                let update = update.map(|update| announce(&update.version));
+                let changed = match found.lock() {
+                    Ok(mut slot) if *slot != update => {
+                        *slot = update.clone();
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    events.broadcast(&json!({ "type": "update-found", "update": update }));
                 }
             }
             Err(e) => eprintln!("Update check failed: {}", e),

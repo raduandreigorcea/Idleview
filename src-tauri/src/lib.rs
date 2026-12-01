@@ -96,8 +96,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
+            // One event channel, so the control panel sees what the screen shows and
+            // hears of a new release as soon as it is found.
+            let photos = http_server::PhotoChannel::new();
+
             // Launch at login and keeping the screen on, as the settings say.
-            let system = system::System::start(&handle);
+            let system = system::System::start(&handle, photos.clone());
             system.apply(
                 &handle,
                 &settings_manager::read_settings().unwrap_or_default().system,
@@ -110,8 +114,6 @@ pub fn run() {
                 app.asset_protocol_scope().allow_directory(&dir, true)?;
             }
 
-            // One photo channel, so the control panel sees what the screen shows.
-            let photos = http_server::PhotoChannel::new();
             let dashboard = dashboard::start(handle.clone(), photos.clone());
             app.manage(dashboard.clone());
 

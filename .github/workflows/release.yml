@@ -89,9 +89,14 @@ jobs:
           # A universal macOS build compiles for both architectures.
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      # Restores what warm-cache.yml compiled on main. A cache saved here would live on
+      # this tag alone (GitHub scopes caches to the ref), so no later release could use
+      # it: every tag used to compile from scratch and leave 2 GB behind.
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: release
+          save-if: false
 
       # tauri-action runs this repo's `npm run tauri build`, which needs the root deps.
       - name: Install root dependencies

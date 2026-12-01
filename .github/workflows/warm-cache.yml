@@ -1,0 +1,82 @@
+name: Warm release cache
+
+# Compiles the app exactly as release.yml does, on main, so its Rust dependencies are
+# cached where every release tag can restore them. GitHub lets a tag read caches made
+# on main but not those of another tag, so without this each release compiled from
+# scratch.
+#
+# Runs when the dependencies change, and weekly so the cache is not evicted (GitHub
+# drops caches unused for 7 days). Run it by hand after clearing caches.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/Cargo.toml'
+      - 'core/Cargo.toml'
+      - '.github/workflows/warm-cache.yml'
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with the build matrix in release.yml.
+        include:
+          - platform: windows-latest
+            args: ''
+          - platform: ubuntu-22.04
+            args: ''
+          - platform: ubuntu-22.04-arm
+            args: ''
+          - platform: macos-latest
+            args: '--target universal-apple-darwin'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux system dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            build-essential \
+            file
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      # Same key as release.yml, so the tag builds restore exactly this.
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release
+
+      - name: Install root dependencies
+        run: npm ci
+
+      # The same cargo invocation a release makes (features, profile, targets), minus
+      # the installers, which are not cached and need the signing key.
+      - name: Build
+        run: npm run tauri build -- --no-bundle ${{ matrix.args }}

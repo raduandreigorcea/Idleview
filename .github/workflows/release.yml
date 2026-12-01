@@ -115,3 +115,24 @@ jobs:
           args: ${{ matrix.args }}
           # latest.json points Windows at the NSIS installer, which updates in place.
           updaterJsonPreferNsis: true
+
+  # tauri-action uploads a .sig next to every package, but the updater never reads them:
+  # each signature is also copied into latest.json, and that copy is the one it checks.
+  # They only clutter the release, so they go once every build has finished. Runs even
+  # when one platform failed, so a re-run of that platform is tidied up too.
+  tidy:
+    needs: build
+    if: always() && needs.build.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove the .sig files from the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name | select(endswith(".sig"))' |
+          while read -r asset; do
+            echo "Removing $asset"
+            gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+          done

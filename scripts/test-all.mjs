@@ -16,8 +16,8 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const suites = [
-  // The screen page, in its own repo (the `web` submodule).
-  { name: 'screen page', dir: join(root, 'web'), script: 'test', optional: true },
+  // The screen page, in its own repo (the `idleview-web` submodule).
+  { name: 'screen page', dir: join(root, 'idleview-web'), script: 'test', optional: true },
   { name: 'photo proxy (worker)', dir: join(root, 'proxy'), script: 'test' },
   // Checked out by `git submodule update --init`. A clone without it is normal, but a
   // missing submodule must read as SKIPPED, never as a pass.

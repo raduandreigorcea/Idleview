@@ -6,11 +6,15 @@
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
 
+mod conditions;
+mod holidays;
 pub mod i18n;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+use conditions::condition;
+pub use holidays::{holiday, Holiday};
 pub use i18n::Labels;
-use i18n::{Language, Precipitation, Sky};
+use i18n::Language;
 use serde::{Deserialize, Serialize};
 
 // ===== Inputs =====
@@ -104,6 +108,8 @@ pub struct Visibility {
     pub show_location: bool,
     pub show_temperature: bool,
     pub show_sunrise_sunset: bool,
+    /// The measured rain or snow, while there is any.
+    pub show_precipitation_amount: bool,
     pub show_precipitation_cloudiness: bool,
     pub show_humidity_wind: bool,
 }
@@ -117,6 +123,7 @@ impl Default for Visibility {
             show_location: true,
             show_temperature: true,
             show_sunrise_sunset: true,
+            show_precipitation_amount: true,
             show_precipitation_cloudiness: true,
             show_humidity_wind: true,
         }
@@ -206,24 +213,6 @@ pub fn orthodox_easter(year: i32) -> NaiveDate {
     julian + Duration::days(offset as i64)
 }
 
-pub fn holiday(date: NaiveDate, orthodox: bool) -> Option<&'static str> {
-    let easter = if orthodox {
-        orthodox_easter(date.year())
-    } else {
-        western_easter(date.year())
-    };
-    // Good Friday to Easter Monday.
-    if date >= easter - Duration::days(2) && date <= easter + Duration::days(1) {
-        return Some("easter");
-    }
-    match (date.month(), date.day()) {
-        (12, 20..=26) => Some("christmas"),
-        (12, 27..=31) | (1, 1..=5) => Some("new year"),
-        (10, 25..=31) => Some("halloween"),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeOfDay {
     Dawn,
@@ -271,8 +260,10 @@ pub fn time_of_day(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Precip {
+    #[default]
     None,
     Rain,
     Snow,
@@ -281,15 +272,13 @@ pub enum Precip {
 /// Coarse precipitation state. The weathercode catches rain or snow that has only just
 /// started and has not yet accumulated a measurable amount.
 pub fn precip(weather: &Weather) -> Precip {
-    let code = weather.weathercode;
-    if weather.snowfall_cm > 0.5 || matches!(code, 71..=77 | 85 | 86) {
+    let falls = condition(weather).falls;
+    if weather.snowfall_cm > 0.5 {
         Precip::Snow
-    } else if weather.rain_mm + weather.showers_mm > 0.5
-        || matches!(code, 51..=67 | 80..=82 | 95..=99)
-    {
+    } else if falls == Precip::None && weather.rain_mm + weather.showers_mm > 0.5 {
         Precip::Rain
     } else {
-        Precip::None
+        falls
     }
 }
 
@@ -301,18 +290,21 @@ pub fn photo_query(
     festive: bool,
     region: Region,
 ) -> String {
-    if festive {
-        if let Some(name) = holiday(now.date(), region.orthodox) {
-            return name.to_string();
-        }
-    }
-
-    let season = season(now.month(), region.southern);
     let tod = time_of_day(
         now,
         weather.and_then(|w| w.sunrise),
         weather.and_then(|w| w.sunset),
     );
+    if festive {
+        if let Some(holiday) = holiday(now.date(), region.orthodox) {
+            return match tod {
+                TimeOfDay::Night => holiday.night.clone(),
+                _ => holiday.day.clone(),
+            };
+        }
+    }
+
+    let season = season(now.month(), region.southern);
     let precip = weather.map(precip).unwrap_or(Precip::None);
     let cloudy = weather.is_some_and(|w| w.cloudcover > 70.0) && season != "winter";
 
@@ -354,12 +346,10 @@ pub struct WeatherView {
     pub temperature: String,
     pub sunrise: String,
     pub sunset: String,
-    /// File name under `assets/`.
-    pub precip_icon: String,
-    pub precip_label: String,
-    pub precip_value: String,
     /// One or two words for the weather now: what is falling, or else the sky.
     pub condition: String,
+    /// How much has fallen, e.g. "0.4 mm". None while there is nothing to measure.
+    pub amount: Option<String>,
     pub humidity: String,
     pub wind: String,
     pub clouds: String,
@@ -422,38 +412,18 @@ fn weather_view(weather: &Weather, units: &Units) -> WeatherView {
         Some(t) if units.is_12h() => t.format("%-I:%M%P").to_string(),
         Some(t) => t.format("%H:%M").to_string(),
     };
-    let (icon, label, value) = precipitation(weather, units.language());
-    // Something falling names the weather ("Light Rain"); otherwise the sky does.
-    let condition = if icon == "umbrella.svg" {
-        units.language().sky(sky(weather)).to_string()
-    } else {
-        label.to_string()
-    };
+    let language = units.language();
+    let condition = condition(weather);
 
     WeatherView {
         temperature: format!("{} {}", whole(temperature), temp_label),
         sunrise: sun(weather.sunrise),
         sunset: sun(weather.sunset),
-        precip_icon: icon.to_string(),
-        precip_label: label.to_string(),
-        precip_value: value,
-        condition,
+        condition: condition.word(language).to_string(),
+        amount: amount(weather, condition.falls, language),
         humidity: format!("{}%", whole(weather.humidity)),
         wind: format!("{} {}", whole(wind), wind_label),
         clouds: format!("{}%", whole(weather.cloudcover)),
-    }
-}
-
-/// The sky from the WMO weathercode, or from the cloud cover when the code says nothing
-/// about it.
-fn sky(weather: &Weather) -> Sky {
-    match weather.weathercode {
-        0 | 1 => Sky::Clear,
-        2 => Sky::PartlyCloudy,
-        3 | 45 | 48 => Sky::Overcast,
-        _ if weather.cloudcover < 25.0 => Sky::Clear,
-        _ if weather.cloudcover < 70.0 => Sky::PartlyCloudy,
-        _ => Sky::Overcast,
     }
 }
 
@@ -462,50 +432,14 @@ fn whole(value: f64) -> i64 {
     value.round() as i64
 }
 
-/// Icon, label and value for the precipitation tile, from the WMO weathercode.
-fn precipitation(weather: &Weather, language: Language) -> (&'static str, &'static str, String) {
-    use Precipitation as P;
-
-    let liquid = weather.rain_mm + weather.showers_mm;
-    let below = |unit: &str| format!("< {} {unit}", language.decimal(0.1));
-    let rain = if liquid > 0.0 {
-        format!("{} mm", language.decimal(liquid))
-    } else {
-        below("mm")
+/// The measured rain or snow. None below what one decimal can show.
+fn amount(weather: &Weather, falls: Precip, language: Language) -> Option<String> {
+    let (value, unit) = match falls {
+        Precip::None => return None,
+        Precip::Rain => (weather.rain_mm + weather.showers_mm, "mm"),
+        Precip::Snow => (weather.snowfall_cm, "cm"),
     };
-    let snow = if weather.snowfall_cm > 0.0 {
-        format!("{} cm", language.decimal(weather.snowfall_cm))
-    } else {
-        below("cm")
-    };
-
-    let (icon, word, value) = match weather.weathercode {
-        95..=99 => ("droplets.svg", P::Thunder, rain),
-        82 => ("droplets.svg", P::HeavyShower, rain),
-        80 | 81 => ("droplets.svg", P::Shower, rain),
-        85 | 86 => ("snowflake.svg", P::SnowShower, snow),
-        56 | 57 | 66 | 67 => ("droplet.svg", P::Sleet, rain),
-        65 => ("droplets.svg", P::HeavyRain, rain),
-        63 => ("droplets.svg", P::Rain, rain),
-        61 => ("droplet.svg", P::LightRain, rain),
-        51 | 53 | 55 => ("droplet.svg", P::Drizzle, rain),
-        75 => ("snowflake.svg", P::HeavySnow, snow),
-        71 | 73 | 77 => ("snowflake.svg", P::Snow, snow),
-        45 | 48 => (
-            "cloud-fog.svg",
-            P::Fog,
-            language.precip(P::Active).to_string(),
-        ),
-        // Unknown code: trust the measurements if there are any, else call it clear.
-        _ if weather.snowfall_cm > 0.0 => ("snowflake.svg", P::Snow, snow),
-        _ if liquid > 0.0 => ("droplets.svg", P::Rain, rain),
-        _ => (
-            "umbrella.svg",
-            P::Precip,
-            language.precip(P::Clear).to_string(),
-        ),
-    };
-    (icon, language.precip(word), value)
+    (value >= 0.05).then(|| format!("{} {unit}", language.decimal(value)))
 }
 
 #[cfg(test)]
@@ -557,10 +491,7 @@ mod tests {
         assert_eq!(w.temperature, "18 °C");
         assert_eq!(w.sunrise, "06:13");
         assert_eq!(w.sunset, "20:12");
-        assert_eq!(
-            (w.precip_label.as_str(), w.precip_value.as_str()),
-            ("Precip", "Clear")
-        );
+        assert_eq!((w.condition.as_str(), w.amount.as_deref()), ("Clear", None));
         assert_eq!(w.humidity, "50%");
         assert_eq!(w.wind, "12 km/h");
         assert_eq!(w.clouds, "0%");
@@ -611,11 +542,11 @@ mod tests {
 
     #[test]
     fn holidays_are_bounded() {
-        let on = |month, day| holiday(date(2026, month, day), false);
+        let on = |month, day| holiday(date(2026, month, day), false).map(|h| h.day.as_str());
         assert_eq!(on(12, 20), Some("christmas"));
         assert_eq!(on(12, 26), Some("christmas"));
-        assert_eq!(on(12, 31), Some("new year"));
-        assert_eq!(on(1, 5), Some("new year"));
+        assert_eq!(on(12, 31), Some("new year celebration"));
+        assert_eq!(on(1, 5), Some("new year celebration"));
         assert_eq!(on(10, 31), Some("halloween"));
         assert_eq!(on(12, 19), None);
         assert_eq!(on(1, 6), None);
@@ -648,15 +579,16 @@ mod tests {
 
     #[test]
     fn easter_runs_from_good_friday_to_easter_monday_on_the_local_calendar() {
+        let on = |date, orthodox| holiday(date, orthodox).map(|h| h.day.as_str());
         // 2026: Western Easter is 5 April, Orthodox 12 April.
-        assert_eq!(holiday(date(2026, 4, 2), false), None);
-        assert_eq!(holiday(date(2026, 4, 3), false), Some("easter"));
-        assert_eq!(holiday(date(2026, 4, 6), false), Some("easter"));
-        assert_eq!(holiday(date(2026, 4, 7), false), None);
+        assert_eq!(on(date(2026, 4, 2), false), None);
+        assert_eq!(on(date(2026, 4, 3), false), Some("easter"));
+        assert_eq!(on(date(2026, 4, 6), false), Some("easter"));
+        assert_eq!(on(date(2026, 4, 7), false), None);
 
-        assert_eq!(holiday(date(2026, 4, 5), true), None);
-        assert_eq!(holiday(date(2026, 4, 10), true), Some("easter"));
-        assert_eq!(holiday(date(2026, 4, 13), true), Some("easter"));
+        assert_eq!(on(date(2026, 4, 5), true), None);
+        assert_eq!(on(date(2026, 4, 10), true), Some("easter"));
+        assert_eq!(on(date(2026, 4, 13), true), Some("easter"));
     }
 
     #[test]
@@ -720,8 +652,8 @@ mod tests {
         assert_eq!(shown.labels.sunrise, "Răsărit");
         let w = shown.weather.unwrap();
         assert_eq!(
-            (w.precip_label.as_str(), w.precip_value.as_str()),
-            ("Ploaie slabă", "1,2 mm")
+            (w.condition.as_str(), w.amount.as_deref()),
+            ("Ploaie slabă", Some("1,2 mm"))
         );
 
         let units = Units {
@@ -803,6 +735,18 @@ mod tests {
     }
 
     #[test]
+    fn a_holiday_after_dark_searches_for_night_photos() {
+        let north = Region::default();
+        let search = |month, day, hour| photo_query(at(month, day, hour, 0), None, true, north);
+        assert_eq!(search(12, 31, 12), "new year celebration");
+        assert_eq!(search(12, 31, 23), "new years eve night");
+        assert_eq!(search(1, 1, 2), "new years eve night");
+        assert_eq!(search(12, 24, 22), "christmas night");
+        assert_eq!(search(10, 31, 22), "halloween night");
+        assert_eq!(search(4, 5, 23), "easter night");
+    }
+
+    #[test]
     fn condition_names_what_falls_or_else_the_sky() {
         let units = Units {
             language: "ro".into(),
@@ -822,35 +766,26 @@ mod tests {
     }
 
     #[test]
-    fn precipitation_tile_follows_the_weathercode() {
-        let mut w = weather();
-        w.weathercode = 95;
-        w.rain_mm = 3.0;
-        assert_eq!(
-            precipitation(&w, Language::En),
-            ("droplets.svg", "Thunder", "3.0 mm".to_string())
-        );
+    fn the_amount_goes_with_what_falls() {
+        let shown = |code, rain_mm, snowfall_cm| {
+            let mut w = weather();
+            w.weathercode = code;
+            w.rain_mm = rain_mm;
+            w.snowfall_cm = snowfall_cm;
+            let shown = weather_view(&w, &Units::default());
+            (shown.condition, shown.amount)
+        };
+        let is = |word: &str, amount: Option<&str>| (word.to_string(), amount.map(String::from));
 
-        let mut w = weather();
-        w.weathercode = 75;
-        w.snowfall_cm = 5.0;
-        assert_eq!(
-            precipitation(&w, Language::En),
-            ("snowflake.svg", "Heavy Snow", "5.0 cm".to_string())
-        );
-
-        let mut w = weather();
-        w.weathercode = 45;
-        assert_eq!(precipitation(&w, Language::En).1, "Fog");
-
-        // Unknown code but measurable snow still reports snow.
-        let mut w = weather();
-        w.weathercode = 3;
-        w.snowfall_cm = 2.0;
-        assert_eq!(
-            precipitation(&w, Language::En),
-            ("snowflake.svg", "Snow", "2.0 cm".to_string())
-        );
+        assert_eq!(shown(95, 3.0, 0.0), is("Thunder", Some("3.0 mm")));
+        assert_eq!(shown(75, 0.0, 5.0), is("Heavy Snow", Some("5.0 cm")));
+        // Only just started: nothing measured, so nothing to say.
+        assert_eq!(shown(61, 0.0, 0.0), is("Light Rain", None));
+        // Fog has no amount.
+        assert_eq!(shown(45, 0.0, 0.0), is("Fog", None));
+        // A code for the sky, or an unknown one, but measurable snow or rain.
+        assert_eq!(shown(3, 0.0, 2.0), is("Snow", Some("2.0 cm")));
+        assert_eq!(shown(42, 1.0, 0.0), is("Rain", Some("1.0 mm")));
     }
 
     #[test]

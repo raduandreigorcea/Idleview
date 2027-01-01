@@ -103,6 +103,15 @@ describe('photo endpoint', () => {
     expect(photo).toHaveProperty('download_location')
   })
 
+  it('still answers a search that older versions of the app send', async () => {
+    const { ctx } = runtime()
+    const calls = unsplashStub()
+
+    const res = await worker.fetch(photoRequest('new year'), env, ctx)
+    expect(res.status).toBe(200)
+    expect(new URL(calls[0]).searchParams.get('query')).toBe('new years eve night')
+  })
+
   it('never puts the key in a response', async () => {
     const { ctx } = runtime()
     unsplashStub()
@@ -241,7 +250,7 @@ describe('web view', () => {
     const month = Number(localTime(new Date(), 'Australia/Sydney').slice(5, 7))
     const southern = { 12: 'summer', 1: 'summer', 2: 'summer', 3: 'autumn', 4: 'autumn', 5: 'autumn', 6: 'winter', 7: 'winter', 8: 'winter', 9: 'spring', 10: 'spring', 11: 'spring' }[month]
     // A holiday search (Christmas, Easter...) has no season in it; any other must match.
-    if (!['christmas', 'new year', 'halloween', 'easter'].includes(search)) {
+    if (/^(spring|summer|autumn|winter)\b/.test(search)) {
       expect(search.startsWith(southern)).toBe(true)
     }
   })

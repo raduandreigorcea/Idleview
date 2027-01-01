@@ -1,7 +1,7 @@
 {
   "name": "idleview",
   "private": true,
-  "version": "1.5.2",
+  "version": "1.5.3",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
@@ -9,7 +9,7 @@
     "test:proxy": "npm --prefix proxy test",
     "test:control": "npm --prefix idleview-control test",
     "test:rust": "cd src-tauri && cargo test",
-    "test:web": "npm --prefix web test"
+    "test:web": "npm --prefix idleview-web test"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

@@ -1,0 +1,91 @@
+[
+  {
+    "id": "clear",
+    "codes": [0, 1],
+    "sky": true,
+    "words": {"en": "Clear", "ro": "Senin", "de": "Klar", "fr": "Dégagé", "es": "Despejado"}
+  },
+  {
+    "id": "partly_cloudy",
+    "codes": [2],
+    "sky": true,
+    "words": {"en": "Partly cloudy", "ro": "Parțial noros", "de": "Teilweise bewölkt", "fr": "Partiellement nuageux", "es": "Parcialmente nublado"}
+  },
+  {
+    "id": "overcast",
+    "codes": [3],
+    "sky": true,
+    "words": {"en": "Overcast", "ro": "Înnorat", "de": "Bedeckt", "fr": "Couvert", "es": "Nublado"}
+  },
+  {
+    "id": "fog",
+    "codes": [45, 48],
+    "words": {"en": "Fog", "ro": "Ceață", "de": "Nebel", "fr": "Brouillard", "es": "Niebla"}
+  },
+  {
+    "id": "drizzle",
+    "codes": [51, 53, 55],
+    "falls": "rain",
+    "words": {"en": "Drizzle", "ro": "Burniță", "de": "Nieselregen", "fr": "Bruine", "es": "Llovizna"}
+  },
+  {
+    "id": "sleet",
+    "codes": [56, 57, 66, 67],
+    "falls": "rain",
+    "words": {"en": "Sleet", "ro": "Lapoviță", "de": "Schneeregen", "fr": "Neige fondue", "es": "Aguanieve"}
+  },
+  {
+    "id": "light_rain",
+    "codes": [61],
+    "falls": "rain",
+    "words": {"en": "Light Rain", "ro": "Ploaie slabă", "de": "Leichter Regen", "fr": "Pluie faible", "es": "Lluvia ligera"}
+  },
+  {
+    "id": "rain",
+    "codes": [63],
+    "falls": "rain",
+    "words": {"en": "Rain", "ro": "Ploaie", "de": "Regen", "fr": "Pluie", "es": "Lluvia"}
+  },
+  {
+    "id": "heavy_rain",
+    "codes": [65],
+    "falls": "rain",
+    "words": {"en": "Heavy Rain", "ro": "Ploaie torențială", "de": "Starkregen", "fr": "Forte pluie", "es": "Lluvia fuerte"}
+  },
+  {
+    "id": "shower",
+    "codes": [80, 81],
+    "falls": "rain",
+    "words": {"en": "Shower", "ro": "Aversă", "de": "Schauer", "fr": "Averse", "es": "Chubasco"}
+  },
+  {
+    "id": "heavy_shower",
+    "codes": [82],
+    "falls": "rain",
+    "words": {"en": "Heavy Shower", "ro": "Aversă puternică", "de": "Starker Schauer", "fr": "Forte averse", "es": "Chubasco fuerte"}
+  },
+  {
+    "id": "thunder",
+    "codes": [95, 96, 97, 98, 99],
+    "falls": "rain",
+    "words": {"en": "Thunder", "ro": "Furtună", "de": "Gewitter", "fr": "Orage", "es": "Tormenta"}
+  },
+  {
+    "id": "snow",
+    "codes": [71, 73, 77],
+    "falls": "snow",
+    "words": {"en": "Snow", "ro": "Ninsoare", "de": "Schnee", "fr": "Neige", "es": "Nieve"}
+  },
+  {
+    "id": "heavy_snow",
+    "codes": [75],
+    "falls": "snow",
+    "words": {"en": "Heavy Snow", "ro": "Ninsoare abundentă", "de": "Starker Schneefall", "fr": "Forte neige", "es": "Nevada fuerte"}
+  },
+  {
+    "id": "snow_shower",
+    "codes": [85, 86],
+    "falls": "snow",
+    "words": {"en": "Snow Shower", "ro": "Aversă de ninsoare", "de": "Schneeschauer", "fr": "Averse de neige", "es": "Chubasco de nieve"}
+  }
+]

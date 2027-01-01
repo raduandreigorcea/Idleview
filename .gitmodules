@@ -2,5 +2,5 @@
 	path = idleview-control
 	url = https://github.com/raduandreigorcea/Idleview-Control.git
 [submodule "web"]
-	path = web
+	path = idleview-web
 	url = https://github.com/raduandreigorcea/Idleview-Web.git

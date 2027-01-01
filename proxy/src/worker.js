@@ -33,6 +33,11 @@ import QUERIES from './queries.json'
 import * as core from './core.js'
 
 const ALLOWED_QUERIES = new Set(QUERIES)
+/**
+ * Searches that installed versions of the app still send, and what they get now. Up to
+ * 1.5.2 the app asks for "new year" at any hour, which finds Lunar New Year parades too.
+ */
+const RENAMED_QUERIES = new Map([['new year', 'new years eve night']])
 const BATCH_SIZE = 10
 const CACHE_SECONDS = 30 * 60
 /** How long every web visitor sees the same photo for a search. */
@@ -106,7 +111,8 @@ async function withinRateLimit(request, env) {
 }
 
 async function handlePhoto(url, env, ctx) {
-  const query = (url.searchParams.get('query') || '').trim().toLowerCase()
+  const asked = (url.searchParams.get('query') || '').trim().toLowerCase()
+  const query = RENAMED_QUERIES.get(asked) ?? asked
   if (!ALLOWED_QUERIES.has(query)) {
     return json({ error: 'Unknown photo search' }, 400)
   }

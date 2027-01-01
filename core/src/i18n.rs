@@ -1,6 +1,7 @@
 //! The words on the screen, in each language the screen speaks.
 //!
-//! Only what the screen shows is here. The tables are plain arrays, so a missing
+//! Only what the screen shows is here, except the weather's names, which are in
+//! `data/conditions.json`. The tables are plain arrays, so a missing
 //! translation is a compile error rather than an English word slipping through.
 
 use serde::Serialize;
@@ -150,110 +151,9 @@ impl Language {
         }
     }
 
-    pub fn precip(self, word: Precipitation) -> &'static str {
-        let index = word as usize;
-        const EN: [&str; 15] = [
-            "Thunder",
-            "Heavy Shower",
-            "Shower",
-            "Snow Shower",
-            "Sleet",
-            "Heavy Rain",
-            "Rain",
-            "Light Rain",
-            "Drizzle",
-            "Heavy Snow",
-            "Snow",
-            "Fog",
-            "Precip",
-            "Active",
-            "Clear",
-        ];
-        const RO: [&str; 15] = [
-            "Furtună",
-            "Aversă puternică",
-            "Aversă",
-            "Aversă de ninsoare",
-            "Lapoviță",
-            "Ploaie torențială",
-            "Ploaie",
-            "Ploaie slabă",
-            "Burniță",
-            "Ninsoare abundentă",
-            "Ninsoare",
-            "Ceață",
-            "Precipitații",
-            "Prezentă",
-            "Fără",
-        ];
-        const DE: [&str; 15] = [
-            "Gewitter",
-            "Starker Schauer",
-            "Schauer",
-            "Schneeschauer",
-            "Schneeregen",
-            "Starkregen",
-            "Regen",
-            "Leichter Regen",
-            "Nieselregen",
-            "Starker Schneefall",
-            "Schnee",
-            "Nebel",
-            "Niederschlag",
-            "Vorhanden",
-            "Keiner",
-        ];
-        const FR: [&str; 15] = [
-            "Orage",
-            "Forte averse",
-            "Averse",
-            "Averse de neige",
-            "Neige fondue",
-            "Forte pluie",
-            "Pluie",
-            "Pluie faible",
-            "Bruine",
-            "Forte neige",
-            "Neige",
-            "Brouillard",
-            "Précip.",
-            "Présent",
-            "Aucune",
-        ];
-        const ES: [&str; 15] = [
-            "Tormenta",
-            "Chubasco fuerte",
-            "Chubasco",
-            "Chubasco de nieve",
-            "Aguanieve",
-            "Lluvia fuerte",
-            "Lluvia",
-            "Lluvia ligera",
-            "Llovizna",
-            "Nevada fuerte",
-            "Nieve",
-            "Niebla",
-            "Precip.",
-            "Presente",
-            "Ninguna",
-        ];
-        self.pick(&EN, &RO, &DE, &FR, &ES)[index]
-    }
-
-    /// The state of the sky when nothing is falling, for the weather sentence.
-    pub fn sky(self, sky: Sky) -> &'static str {
-        let index = sky as usize;
-        const EN: [&str; 3] = ["Clear", "Partly cloudy", "Overcast"];
-        const RO: [&str; 3] = ["Senin", "Parțial noros", "Înnorat"];
-        const DE: [&str; 3] = ["Klar", "Teilweise bewölkt", "Bedeckt"];
-        const FR: [&str; 3] = ["Dégagé", "Partiellement nuageux", "Couvert"];
-        const ES: [&str; 3] = ["Despejado", "Parcialmente nublado", "Nublado"];
-        self.pick(&EN, &RO, &DE, &FR, &ES)[index]
-    }
-
     /// The fixed words around the figures.
     pub fn labels(self) -> Labels {
-        let [current_weather, sunrise, sunset, humidity, wind, clouds, precipitation, locating, photo_by, on] =
+        let [current_weather, sunrise, sunset, humidity, wind, clouds, locating, photo_by, on] =
             self.pick(
                 &[
                     "Current Weather",
@@ -262,7 +162,6 @@ impl Language {
                     "Humidity",
                     "Wind",
                     "Clouds",
-                    "Precip",
                     "Locating…",
                     "Photo by",
                     "on",
@@ -274,7 +173,6 @@ impl Language {
                     "Umiditate",
                     "Vânt",
                     "Nori",
-                    "Precipitații",
                     "Se localizează…",
                     "Fotografie de",
                     "pe",
@@ -286,7 +184,6 @@ impl Language {
                     "Luftfeuchte",
                     "Wind",
                     "Wolken",
-                    "Niederschlag",
                     "Standort wird ermittelt…",
                     "Foto von",
                     "auf",
@@ -298,7 +195,6 @@ impl Language {
                     "Humidité",
                     "Vent",
                     "Nuages",
-                    "Précip.",
                     "Localisation…",
                     "Photo de",
                     "sur",
@@ -310,7 +206,6 @@ impl Language {
                     "Humedad",
                     "Viento",
                     "Nubes",
-                    "Precip.",
                     "Localizando…",
                     "Foto de",
                     "en",
@@ -363,7 +258,6 @@ impl Language {
             humidity,
             wind,
             clouds,
-            precipitation,
             locating,
             photo_by,
             on,
@@ -393,34 +287,6 @@ impl Language {
     }
 }
 
-/// The sky's words, in the order of the tables in `Language::sky`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sky {
-    Clear,
-    PartlyCloudy,
-    Overcast,
-}
-
-/// The precipitation tile's words, in the order of the tables in `Language::precip`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Precipitation {
-    Thunder,
-    HeavyShower,
-    Shower,
-    SnowShower,
-    Sleet,
-    HeavyRain,
-    Rain,
-    LightRain,
-    Drizzle,
-    HeavySnow,
-    Snow,
-    Fog,
-    Precip,
-    Active,
-    Clear,
-}
-
 /// The screen's fixed words, sent with every view so the page holds no text of its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Labels {
@@ -430,8 +296,6 @@ pub struct Labels {
     pub humidity: String,
     pub wind: String,
     pub clouds: String,
-    /// The precipitation tile's heading.
-    pub precipitation: String,
     /// Shown in place of the location until it is known.
     pub locating: String,
     /// The photo credit reads "<photo_by> <author> <on> Unsplash".
@@ -474,19 +338,10 @@ mod tests {
             for index in 0..12 {
                 assert!(!language.month(index).is_empty());
             }
-            assert!(!language.precip(Precipitation::Clear).is_empty());
             let labels = language.labels();
             assert!(!labels.locating.is_empty());
             assert!(labels.pairing_port_hint.contains("{port}"), "{code}");
             assert_eq!(language.code(), code);
         }
-    }
-
-    #[test]
-    fn precipitation_words_line_up_with_their_tables() {
-        assert_eq!(Language::En.precip(Precipitation::Thunder), "Thunder");
-        assert_eq!(Language::En.precip(Precipitation::Fog), "Fog");
-        assert_eq!(Language::En.precip(Precipitation::Clear), "Clear");
-        assert_eq!(Language::Ro.precip(Precipitation::Clear), "Fără");
     }
 }

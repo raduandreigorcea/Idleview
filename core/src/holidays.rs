@@ -13,8 +13,10 @@ use crate::{orthodox_easter, western_easter};
 pub struct Holiday {
     #[serde(flatten)]
     when: When,
-    /// The photo search by day, dawn and dusk included.
-    pub day: String,
+    /// The photo search by day, dawn and dusk included. Without one, the season and the
+    /// weather pick the photo: "new year" by day finds mostly lettering and old years.
+    #[serde(default)]
+    pub day: Option<String>,
     /// The photo search once it is dark.
     pub night: String,
 }

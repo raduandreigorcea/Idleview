@@ -297,10 +297,13 @@ pub fn photo_query(
     );
     if festive {
         if let Some(holiday) = holiday(now.date(), region.orthodox) {
-            return match tod {
-                TimeOfDay::Night => holiday.night.clone(),
-                _ => holiday.day.clone(),
+            let search = match tod {
+                TimeOfDay::Night => Some(&holiday.night),
+                _ => holiday.day.as_ref(),
             };
+            if let Some(search) = search {
+                return search.clone();
+            }
         }
     }
 
@@ -542,12 +545,12 @@ mod tests {
 
     #[test]
     fn holidays_are_bounded() {
-        let on = |month, day| holiday(date(2026, month, day), false).map(|h| h.day.as_str());
-        assert_eq!(on(12, 20), Some("christmas"));
-        assert_eq!(on(12, 26), Some("christmas"));
-        assert_eq!(on(12, 31), Some("new year celebration"));
-        assert_eq!(on(1, 5), Some("new year celebration"));
-        assert_eq!(on(10, 31), Some("halloween"));
+        let on = |month, day| holiday(date(2026, month, day), false).map(|h| h.night.as_str());
+        assert_eq!(on(12, 20), Some("christmas night"));
+        assert_eq!(on(12, 26), Some("christmas night"));
+        assert_eq!(on(12, 31), Some("new years eve night"));
+        assert_eq!(on(1, 5), Some("new years eve night"));
+        assert_eq!(on(10, 31), Some("halloween night"));
         assert_eq!(on(12, 19), None);
         assert_eq!(on(1, 6), None);
         assert_eq!(on(10, 24), None);
@@ -579,16 +582,16 @@ mod tests {
 
     #[test]
     fn easter_runs_from_good_friday_to_easter_monday_on_the_local_calendar() {
-        let on = |date, orthodox| holiday(date, orthodox).map(|h| h.day.as_str());
+        let on = |date, orthodox| holiday(date, orthodox).map(|h| h.night.as_str());
         // 2026: Western Easter is 5 April, Orthodox 12 April.
         assert_eq!(on(date(2026, 4, 2), false), None);
-        assert_eq!(on(date(2026, 4, 3), false), Some("easter"));
-        assert_eq!(on(date(2026, 4, 6), false), Some("easter"));
+        assert_eq!(on(date(2026, 4, 3), false), Some("easter night"));
+        assert_eq!(on(date(2026, 4, 6), false), Some("easter night"));
         assert_eq!(on(date(2026, 4, 7), false), None);
 
         assert_eq!(on(date(2026, 4, 5), true), None);
-        assert_eq!(on(date(2026, 4, 10), true), Some("easter"));
-        assert_eq!(on(date(2026, 4, 13), true), Some("easter"));
+        assert_eq!(on(date(2026, 4, 10), true), Some("easter night"));
+        assert_eq!(on(date(2026, 4, 13), true), Some("easter night"));
     }
 
     #[test]
@@ -738,7 +741,8 @@ mod tests {
     fn a_holiday_after_dark_searches_for_night_photos() {
         let north = Region::default();
         let search = |month, day, hour| photo_query(at(month, day, hour, 0), None, true, north);
-        assert_eq!(search(12, 31, 12), "new year celebration");
+        // By day the new year has no search of its own.
+        assert_eq!(search(12, 31, 12), "winter");
         assert_eq!(search(12, 31, 23), "new years eve night");
         assert_eq!(search(1, 1, 2), "new years eve night");
         assert_eq!(search(12, 24, 22), "christmas night");
